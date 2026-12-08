@@ -1,0 +1,161 @@
+# Findings log
+
+## 2026-12-06 — Phase 1 (spike wrap-up)
+- Laptop: the `bridge-spike` workspace view stayed live while `herdr agent attach` (no `--takeover`) ran from core. (CONFIRMED by user)
+- Phone: `spike-mirror` was **not listed anywhere** in the official app, even though it was live and streaming on the Mac (`hc read t8` showed ticks at cols=200 rows=120). Its `hc get` had `status:null`. (CONFIRMED)
+  - GUESS: core terminals with no OSC 7501 status don't appear in the app. `spike-osc` did appear, and it had emitted OSC 7501. So every mirror should emit OSC 7501 at startup.
+- When the attach client was killed, the real pane went back to its laptop size: ticks went from `cols=200 rows=120` to `cols=177 rows=50` within ~3s. (CONFIRMED) So the resize lasts only while a mirror is attached.
+- `hc rm` takes a single terminal. `hc rm a b` fails with "unexpected argument". (CONFIRMED)
+- A Claude pane in a named herdr session (here `personal`) has HERDR_SOCKET_PATH set to that session's socket. To reach `default`, set `HERDR_SOCKET_PATH=$HOME/.config/herdr/herdr.sock`. (CONFIRMED)
+
+## 2026-12-06 — Phase 2 (resize spike)
+See `docs/resize-spike-results.md`. Short version: terminal.run `size` works initially. When the last viewer detaches, the core terminal falls back to 200x120. An anchor viewer per mirror fixes laptop resizes and the fallback. The phone app resizes the real pane while it's open, and closing the app restores it.
+
+## 2026-12-06 — Design decisions (grilling)
+- Vocabulary: see `GLOSSARY.md`. ADRs: 0001 accept phone resize; 0002 one bridge per session via plugin (Python 3 stdlib).
+- v1 mirrors **agent panes only**. Mirroring every pane (per-pane shells with a neutral status, or a session mirror running a herdr TUI client) is a follow-up spike, together with `herdr terminal session observe/control`.
+- Covers **all running herdr sessions**; mirror labels carry session + pane ids.
+- Phone name: `<workspace label>/<agent>`, slugified to hc's name rules, suffix on collision.
+- Status: working/blocked/done/idle 1:1, unknown→idle. A mirror is removed only when its pane closes; an agent restarting in the same pane reuses the mirror.
+- Killing a mirror from an app never touches the real agent; it becomes a dismissed mirror until the agent next becomes blocked or done.
+- Adoption on start: only `source=herdr-tui` terminals; keep live ones whose pane exists (re-anchor), remove finished/orphaned ones, create missing ones.
+- Clean server stop: the bridge removes its session's mirrors.
+- No input arbitration between phone and laptop.
+- Done when: (1) agent panes from all sessions in Inbox with status tracking ≤~2s; (2) phone typing reaches the agent; (3) laptop size right after real resize/zoom/split and after the app fully closes; (4) bridge restart leaves no duplicates/orphans; (5) pane close removes mirror, dismiss holds until blocked/done; (6) killing a mirror never affects the real agent. All tested on throwaway panes with a final phone check.
+
+## 2026-12-06 — Ticket 01 (tracer bridge)
+- `session.snapshot` returns panes, agents, workspaces and one layout per tab (all tabs, incl. `zoomed`) in one call. Non-agent panes have `agent: null` (status `unknown`). (CONFIRMED)
+- Inner-size rule: split tab → rect−2 both ways now CONFIRMED by the live adapter test (fake agent's `stty size` after a split); alone → rect CONFIRMED. Zoomed panes: still a GUESS (no border assumed).
+- Mirror names use `.` instead of `/` (`herdr-setup.claude`): `/` is outside hc's name rules and reads as a `machine/t7` address. (Decision; needs the user's OK.)
+- Mirrors are created with `no_parent` + `no_notify` so they never end with, or type notes into, whatever terminal launched the bridge.
+- Session label `herdr_session` = session name from the socket path (`default`, `personal`, `work`).
+
+## 2026-12-06 — Spaces spike (ticket 10)
+- The apps keep Spaces in the hc document `herdr-app` (`doc.get`/`doc.set`, versioned; each write emits a `doc` event on `hc events`). CONFIRMED.
+  Shape: `{"spaces":[{"id":"sp<32hex>","name":…,"folder":<path>,"tabs":[{"id":"tb<32hex>","name":"main","root":{"type":"row","id":<tab id>,"children":[{"type":"block","id":"p<32hex>","content":{"terminal":"t17"}}]}}]}]}`. Blocks reference terminals **by address**.
+- Adding an existing terminal to a Space from the phone does **not** reference it: the app creates a new login shell (identity `herdr-mobile`, label `herdr.seen=0`) and runs `hc attach <mirror>` in it. That shell passes the mirror's OSC status through, so it shows in the Inbox as a second entry named `herdr-core`, and it resizes the agent like any viewer. CONFIRMED (t17).
+- A Space written by us with a block pointing **directly** at the mirror (`content.terminal = t14`) is listed on the phone, opens, shows live output and takes typing, and creates no extra terminal or Inbox entry. CONFIRMED by user + event log.
+- `hc events --doc '*'` heard nothing; plain `hc events` carries doc events.
+- Open: whether the app later rewrites or drops blocks pointing at removed addresses; whether it keeps our Space when it writes `herdr-app` itself (writes are read-modify-write by version, so ours must be too).
+
+## 2026-12-06 — Ticket 03 (mirrors follow pane lifecycle)
+- herdr socket event envelope: `{"event": "pane_created", "data": {..., "type": "pane_created"}}` (names use underscores; subscriptions use dots). First reply is `{"id":…,"result":{"type":"subscription_started"}}`. CONFIRMED by recording a throwaway workspace.
+  - `pane_created`: `data.pane` = `{pane_id, workspace_id, tab_id, terminal_id, agent_status:"unknown", cwd, …}`. No `agent`, no workspace label (re-read a snapshot).
+  - `pane_agent_detected`: `data` = `{agent, pane_id, workspace_id}`. Fires once when the agent is first detected/reported, not again for a restart in the same pane.
+  - `pane_closed`: `data` = `{pane_id, workspace_id}`.
+  - `layout_updated`: `data.layout` = `{workspace_id, tab_id, zoomed, panes:[{pane_id, rect, focused}], splits, area}`. Fires after pane_created and pane_closed too.
+  - `workspace_closed`: `data` = `{workspace_id, workspace:{label, pane_count,…}}`. Closing a workspace emits **only** this: no `pane_closed` and no `layout_updated` for its panes, so the adapter remembers pane -> workspace and synthesises PaneClosed. CONFIRMED.
+- Valid subscription types (from herdr's error message): workspace.{created,updated,metadata_updated,renamed,moved,reordered,closed,focused}, worktree.*, tab.{created,closed,focused,renamed,moved}, pane.{created,closed,updated,focused,moved,exited,agent_detected,output_matched,agent_status_changed,…}.
+- No session-wide event says "agent went back to a shell". Not reproducible on a throwaway pane (`pane release-agent` rejected `--source` in a quick try; Ctrl-C on the fake agent left the reported agent in place). Design: the mirror is kept until the pane closes, so an exit needs no handling here; ticket 05's per-pane `pane.agent_status_changed` subscription (hung on the tracked pane) shows it as idle/unknown. Unconfirmed: whether `pane.exited`/`pane.updated` carry it.
+- Bridge model: PanePresent is an idempotent "pane looks like this now"; a tracked pane (`TrackedPane`: pane id, mirror address, name) is dropped only by PaneClosed. Mirror names get `-2`, `-3`, … on collision within 32 chars; a closed pane's name is free again; a kept mirror's name stays taken.
+- Mirror removal failing (hc down) is logged and the pane forgotten; a leaked mirror is for adoption (ticket 08) to sweep.
+
+## 2026-12-06 — Naming decisions (user)
+- Mirror names are `<session>.<workspace label>.<agent>` (e.g. `personal.herdr-setup.claude`): the session prefix keeps two herdr sessions apart; `.` as separator. hc rejects `/ | : @`, spaces and capitals in names; only `a-z 0-9 - _ .` (CONFIRMED by live `terminal.run` attempts).
+- A different agent in a pane replaces the mirror under its new name; hc has no terminal rename (CONFIRMED: no such method in `hc schema`).
+- State dir default: `$HERDR_PLUGIN_STATE_DIR`, else `~/.local/state/herdr-bridge` (accepted).
+- Spaces the user makes in the app are never touched by the bridge; closing one from the app also ends the shell the app made for it (CONFIRMED: t17 finished when `test-space-2` was deleted).
+
+## 2026-12-06 — Ticket 04 (anchor holds laptop size)
+- Inner-size rule CONFIRMED live by the fake agent's own `stty size` (opt-in tests): alone in its tab -> rect; split -> rect-2 per axis (e.g. 91x50 rect -> 89x48).
+- Zoom: `herdr pane zoom <pane> --on/--off` DOES fire `layout_updated` (one event each way). CONFIRMED. But the event's `panes[].rect` stay the **unzoomed** rects (91x50 each) and `zoomed:true`; the zoomed pane's real size is the tab `area` minus the border: area 182x50 -> agent sees 180x48. CONFIRMED. `inner_sizes` now handles this (focused pane of a zoomed multi-pane tab = area-2). GUESS: what the other, hidden panes of a zoomed tab get (we keep rect-2); GUESS: a lone pane's zoom is a no-op.
+- Split fires `layout_updated` with the new rects. CONFIRMED (also from ticket 03).
+- 200x120 fallback re-CONFIRMED live: with no anchor, the fake agent goes to 200 cols x 120 rows when the last viewer detaches; with an anchor it returns to its laptop size.
+- Real terminal-window resize: NOT checked (needs the user). GUESS it fires `layout_updated` like split/zoom do. Check with `python3 -m tests.live.manual_resize_check`.
+- Anchor = `hc attach <addr>` via `subprocess.Popen` on a pty pair sized with TIOCSWINSZ before start (no fork in a threaded process, no controlling tty needed). Ended with SIGTERM (then SIGKILL after 3s). A watcher thread reports unexpected exits as `AnchorDied` into the bridge's event queue.
+- Design: the bridge's `run()` pumps the herdr stream into a queue that also receives AnchorDied; all handling happens on one thread. An anchor dying within 10s of its start 5 times in a row is given up on (e.g. its mirror is gone), so a dead mirror cannot cause a respawn loop. `PanePresent` for a tracked pane also resizes its anchor.
+
+## 2026-12-06 — Ticket 05 (live Inbox status)
+- Session-wide `pane.updated` does **not** carry agent status: with a session-wide `pane.updated` subscription and a per-pane `pane.agent_status_changed` subscription side by side on a throwaway pane, four `herdr pane report-agent` flips (working, idle, blocked, unknown) produced four per-pane events and **zero** `pane.updated` events. (CONFIRMED) So the adapter opens one `pane.agent_status_changed` subscription per tracked pane (in `track_pane`, closed in `untrack_pane`) and merges them into `events()`.
+- Per-pane event: `{"event": "pane.agent_status_changed", "data": {"agent", "agent_status", "pane_id", "workspace_id"}}` (dots in the event name, unlike the underscored session-wide events). Delivery is within ~10-40 ms of the report; the mirror's `hc get` status followed in 0.06-0.11 s end to end. (CONFIRMED)
+- `herdr pane report-agent --state` accepts only idle|working|blocked|unknown. herdr itself turns an unseen working -> idle into `done` (the event says `done`). (CONFIRMED)
+- A new per-pane subscription starts silent, so `track_pane` also reads `pane.get` once and emits the current status; the bridge drops it when it equals what the mirror already shows.
+- The bridge remembers the status each mirror last announced and pushes only changes. A push to a mirror that is not listening yet (just created) is retried for up to 3 s in `HcConnect.set_status`, then logged (not fatal) and retried by the next change.
+- Agent exit (PanePresent with `agent` None) re-announces the kept mirror as idle.
+
+## 2026-12-06 — User checks for tickets 04 + 05
+- Window resize: herdr sends **no** event (CONFIRMED by user run + an all-session-events recorder): the tab area went 182→188 columns with no `layout_updated` (the new size only surfaced in the next split's event); a second resize produced nothing either (only focus events). Fallback (user-approved): the herdr adapter re-reads `session.snapshot` layouts every 2 s (`RESYNC_SECONDS`) and emits `PaneResized` only for real changes. Not yet re-checked with a real window resize.
+- Splits/unsplits: every one fired `layout_updated` and the anchor + fake agent landed on the exact inner size within 1–2 s (92x48, 45x48, 45x23, 45x11, back to 188x50). CONFIRMED by user run.
+- Zoom in the user run fired nothing; the pane was alone in its tab then (lone-pane zoom is a no-op, GUESS). Split-tab zoom fires `layout_updated` (CONFIRMED in ticket 04's live tests).
+- Phone: Inbox status followed blocked ("needs you" in the app) → working → done; Mac side each change reached `hc get` in ≤0.15 s. CONFIRMED by user.
+
+## Ticket 07: adoption and clean stop
+
+- Adoption reads `session_mirrors` (labels source=herdr-tui AND herdr_session, re-checked client side) before the listing arrives. Live leftovers are adopted when their pane is announced as an agent pane (kept name, new anchor, current status pushed); finished ones are removed at once; the rest are removed at `ListingComplete`. Several leftovers for one pane: the first is kept, the rest removed.
+- With `--workspace`, a leftover whose pane exists in another workspace is left alone (`HerdrPort.pane_elsewhere`, via `pane.get`); clean stop removes only mirrors the bridge tracks. So parallel throwaway bridges in one session never remove each other's live mirrors.
+- Control sockets: a mirror removes its own socket when it exits gracefully (SIGTERM); only SIGKILL leaves one. `remove_mirror` unlinks it only if nothing listens (refused connect), and adoption sweeps refused sockets older than 30 s. The path is per (herdr socket, pane), so duplicate mirrors of one pane share it (only the first owns it).
+- Clean stop = socket closed, `Bridge.stop()`, SIGTERM/SIGINT (`__main__`). A SIGKILLed bridge leaves mirrors; the next start adopts them. The orphaned `hc attach` anchors end with their pty.
+
+## Ticket 06: core events for dismissed mirrors (CONFIRMED live)
+- `events.subscribe` on its own `hc connect` (after `hello`): params `{"labels": {"source": "herdr-tui"}}` (also `terminal`, `children_of`, `docs`). Ack: `{"result":{"channel":null,"seq":N,"terminals":[...snapshot]}}`; then newline-JSON notifications `{"method":"event","params":{"type":...,"terminal":"t110","seq":N,"data":{...}}}`.
+- Types seen: `created` (data carries address, name, labels, ...), `foreground`, `finished` (data `{exit_code, finished_ms, reason:"killed", signal:1}`), `removed` (data `{}`). Schema also lists lost, restarted, keep, status, turn, title, labels, size, doc, heartbeat (15s), `missed`.
+- `hc kill` emits `finished`; `hc rm` of a finished terminal then emits `removed`. `hc rm` of a live terminal is refused (`kind: live`), so it emits nothing. A bridge-requested removal therefore also produces `finished` and `removed` for its own terminal: the bridge ignores ends of addresses it no longer tracks.
+- Not handled: a `missed` notification (subscriber fell behind) is ignored; the subscription is not re-opened if its `hc connect` dies (logged as an error).
+- herdr turns a reported working -> idle into `done`, so "idle chatter" in live tests uses working -> unknown.
+
+## 2026-12-06 — User checks for tickets 06 + 07
+- Phone kill of a mirror → bridge logged "dismissed", removed the finished terminal; the fake agent kept running at its size; `working` did not revive it; `blocked` revived it (new address, same name), shown on the phone as "needs you". CONFIRMED by user.
+- SIGTERM to the bridge → "clean stop done" within ~1 s: mirror and anchor gone, no processes, no control-socket files left. CONFIRMED.
+
+## 2026-12-06 — Ticket 08 (plugin + per-session lock)
+Manifest and hook conventions (herdr 0.9.5 docs `plugins.mdx`, `session-state.mdx`; nikok6/herdr-mirror manifest; installed `undo-close`):
+- CONFIRMED (docs): manifest is `herdr-plugin.toml` at the plugin root; required top-level `id`, `name`, `version`, `min_herdr_version`; optional `description`, `platforms`. `[[startup]]` takes `command = [argv...]` (no shell). Plugin ids allow letters, digits, `. : _ -`.
+- CONFIRMED (docs): runtime commands run with the plugin directory as cwd. So `python3 -m herdr_bridge.launch` imports from the plugin root with no PYTHONPATH. `undo-close` does exactly this (`["python3","-m","herdr_undo_close.cli","record"]`, package dir beside the manifest, no env tricks); herdr-mirror uses relative `./target/release/...` argv, same cwd rule. CONFIRMED (local files).
+- CONFIRMED (docs): env injected into hooks: `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`, `HERDR_ENV=1`, `HERDR_PLUGIN_ID`, `HERDR_PLUGIN_ROOT`, `HERDR_PLUGIN_CONFIG_DIR`, `HERDR_PLUGIN_STATE_DIR` (herdr creates it), `HERDR_PLUGIN_EVENT=startup`.
+- CONFIRMED (docs): startup hooks run once per enabled plugin after the session is restored and its socket is ready, started asynchronously; again when a new server takes over in a live handoff; not on client attach, config reload, link or enable. Failure does not stop the server. Plugins are global: every running session runs the hook with its own socket.
+- CONFIRMED (docs): a hook is one-shot, "not a supervised daemon"; docs say plugins "must stop detached background processes before their parent command exits", tied to cleanup of obsolete *installed* checkouts. Our detached bridge deliberately outlives the hook (ADR 0002). GUESS: herdr does not kill the hook's process group on exit (we use `start_new_session=True` anyway). RISK for the later install: a GitHub-installed plugin's checkout could be pruned while a bridge still runs from it; a `herdr plugin link`ed local plugin is not managed, so link it (below).
+- CONFIRMED (CLI help): `herdr plugin link [--enabled|--disabled] <PATH>` registers a local plugin (PATH = directory with the manifest); it runs no build commands, creates config/state dirs, works with no server running, and refuses ids newer than the binary's version. NOT RUN. Undo with `herdr plugin unlink herdr-bridge`. Link registers globally (all sessions) but startup hooks only fire at the next server start / handoff, so existing servers need a restart.
+- Live handoff: CONFIRMED (docs) the new server reruns startup hooks and transfers panes; "subscription streams, client sockets ... may be interrupted". GUESS (unverified, no real server restarted): the socket path stays the same and the old bridge's event stream closes, so the old bridge runs its clean stop (removes mirrors, ~1 s) while the new hook is already starting a new bridge. Hence the lock retry: the new bridge retries for up to 10 s (`LOCK_RETRY_SECONDS`) before concluding "another bridge holds the lock" (CONFIRMED live: `test_a_second_hook_waits_out_a_bridge_that_is_stopping`). The new bridge then adopts nothing from the old one's clean stop (it removed its mirrors), it just creates them afresh; after a SIGKILL it adopts (CONFIRMED live).
+- Not checked: the plugin's real behaviour under a herdr-run hook (needs the user's go-ahead to link and restart).
+
+Design as built:
+- `herdr-plugin.toml` (id `herdr-bridge`, `min_herdr_version = "0.7.0"` like undo-close; startup argv `python3 -m herdr_bridge.launch`). No `[[build]]`, no actions.
+- `herdr_bridge/launch.py` (hook entry): session from `HERDR_SOCKET_PATH` via `session_name`, ensures the state dir, spawns `python3 -m herdr_bridge --socket P --log <state>/<session>.log` (+ any extra args, for `--workspace`), detached (`start_new_session`, stdin /dev/null, stdout+stderr appended to the log), prints one line, exits 0.
+- Lock in the bridge process (`__main__`): `fcntl.flock(LOCK_EX|LOCK_NB)` on `<state>/<session>.lock` for its whole life, before touching herdr or hc; pid written into it. Held after retries -> logs "another bridge holds the lock", exit 0. The OS drops it on any exit including SIGKILL (CONFIRMED live), so no explicit release is needed on clean stop. Deviation from the recommendation: none, except a bridge started with `--workspace W` locks `<session>.<W>.lock`, so throwaway runs neither block nor are blocked by the real bridge (otherwise a test run in a session with a real bridge would exit).
+- Session names that aren't plain (socket path used as identity) are made file-safe with a hash.
+- Logs say why a pane is/isn't mirrored: created ("mirror ..."), adopted, failed ("could not create mirror"), replaced, removed (all existed); added "not mirrored: plain shell, no agent detected" and "not mirrored: its mirror was dismissed". Not added: "out of scope (other workspace)": `--workspace` filtering happens in the herdr adapter (not mine to edit), so those panes never reach the bridge; the startup line "limited to workspace X" is the only trace. Real (unfiltered) bridges have no such panes.
+- Other sessions' panes: each bridge only lists and labels its own session's panes (`herdr_session` label, also re-checked in `session_mirrors`), so no cross-session mirrors. CONFIRMED by existing tests; two real sessions not yet run together (needs the go-ahead).
+- Live suite: the plain `test_inner_size_in_a_split_tab_matches_what_the_agent_sees` failed here (38x64 vs 79x66) while another agent's live run was using the same session; unrelated to this ticket's files, see report.
+
+## 2026-12-06 — Ticket 11 (one Space per workspace)
+- hc document API (CONFIRMED via `hc schema` and live): `doc.get {name}` -> `{value, version}` (version 0 and value null when never written); `doc.set {name, value, version}` -> `{version}`, writes only if `version` is still current. A stale version fails with JSON-RPC error `data.kind == "conflict"` (code -32000); `HcConnect.doc_set` maps it to `DocConflict`. Null deletes the value but keeps the version; values are capped at 1 MiB. Every successful set bumps the version by at least 1.
+- Real `workspace_renamed` payload (CONFIRMED by renaming a throwaway workspace): `{"event": "workspace_renamed", "data": {"label": "test-bridge-rec2", "type": "workspace_renamed", "workspace_id": "wKE"}}`. Subscription type `workspace.renamed`. A rename emitted only this event (no `workspace.updated` or `metadata_updated` in the 4 s window). The adapter turns it into `WorkspaceRenamed(workspace_id, label)`.
+- Snapshot panes carry `cwd`; `AgentPane` got a defaulted `cwd` field (small extension of `ports.py`) for the Space's `folder`.
+- Design: `herdr_bridge/spaces.py` holds the pure logic (`desired_spaces`, `merge_spaces`) and `SpaceSync` (read-modify-write, bounded retry, state file). `Bridge._sync_spaces()` recomputes the desired Spaces from the tracked mirrors and is called after each create/remove point (`_pane_present` creation, `_pane_closed`, `_adopt`, `_mirror_ended`, `_listing_complete`, `_clean_stop`; revive goes through `_pane_present`) and on `WorkspaceRenamed`. It writes nothing when the merged doc equals what was read, so status changes cost no doc writes.
+- Nothing is pruned until `ListingComplete` (so a restart does not flicker Spaces away); then bridge Spaces matching no tracked mirror are removed. Doc failures are logged and never stop mirroring; after 5 conflicts in a row the update is logged and dropped (the next event retries).
+- Tests never use the real state dir: `tests/__init__.py` points `HERDR_PLUGIN_STATE_DIR` at a throwaway directory unless a test sets its own.
+- Decisions (defaults; the user can override):
+  - Ids: `sp`/`tb`/`p` + first 32 hex of `sha256("herdr-bridge\0<session>\0<workspace id>[\0tab|\0block\0<pane id>]")`; the tab's root row id equals the tab id (the observed shape). Ownership = ids in `<state dir>/spaces-<session>.json` plus the ids of the Spaces being written. A Space with any other id is never changed or removed.
+  - A bridge limited with `--workspace` keeps `spaces-<session>.<workspace id>.json`, so parallel throwaway bridges never sweep each other's Spaces. An unscoped bridge in the same session has its own file.
+  - Space name = workspace label, plus ` (<session>)` in a non-default session. Folder = cwd of the first tracked pane of the workspace, else the home directory. One tab `main` with one block per mirror, in tracking order.
+  - An owned Space is updated in place (name, folder, its own tab); extra keys and extra tabs the app added to it are kept. If the doc has an unexpected shape the bridge leaves it alone and logs.
+  - Clean stop removes the bridge Spaces; SIGKILL leaves them, and the next start sweeps them (only if the state file survived).
+- Live (CONFIRMED, opt-in `tests/live/test_spaces_live.py`): the doc round trip with a stale version raising `DocConflict`; a bridge on a throwaway workspace creates its Space with a block `content.terminal == <mirror address>`, a workspace rename renames the Space in place, clean stop and pane close remove it; every non-`test-*` Space and every other top-level key was byte-identical before and after (the user's doc was `{"spaces": []}` during the run; a backup of it was saved first).
+- Known, not caused by this ticket: `tests.live.test_adapters.test_inner_size_in_a_split_tab_matches_what_the_agent_sees` fails here also on unmodified master (inner size 38x64 vs the agent's 79x66, observed today from a non-default session); unchanged by this work.
+- Phone check (user): not done; each throwaway workspace should show as a Space holding its agent, opening and typing work, no duplicate Inbox entries.
+
+## 2026-12-06 — Merge of 08 + 11; split-tab live test
+- `test_inner_size_in_a_split_tab_matches_what_the_agent_sees` now fails (also on cfde6b2, before 08/11): after `herdr pane split` on a throwaway workspace, herdr's layout says the agent pane is 40x66 (inner 38x64), but the fake agent's own `stty size` stays 79x66 for 10+ s, before and after the split. So herdr 0.9.5 did not resize that pane's pty at all. GUESS: herdr now resizes a pane's pty only while some client shows its workspace (nobody views the throwaway one). Ticket 04's anchors still follow the layout; check on a viewed workspace in ticket 09.
+- Review fixes after the merge: a tracked pane re-announced with a new label/workspace/cwd resyncs its Space; an existing Space's `folder` is kept (set only at creation); an unknown `herdr-app` shape is warned about once; scoped lock/state files use `@` (`<session>@<workspace>.lock`, `spaces-<session>@<ws>.json`).
+- Not done (nits): Space syncs are not coalesced (N panes at start = N doc writes); a user's edits inside the bridge's own `main` tab are overwritten on the next sync.
+
+## 2026-12-07 — Ticket 11 phone check; plugin linked
+- Phone (user): "test-phone-spaces (personal)" listed with its agent, opens, typing works, one Inbox entry. CONFIRMED. Bridge clean stop then removed the Space (doc back to `{"spaces": []}`) and the mirror.
+- Anchor followed 79x66 -> 188x50 at a time the throwaway workspace was presumably shown on the laptop: fits the GUESS that herdr resizes a pane's pty only while its workspace is viewed.
+- `herdr plugin link <repo>` CONFIRMED: registers `herdr-bridge` enabled, creates `~/.local/state/herdr/plugins/herdr-bridge/` (herdr's plugin state dir, shared by all sessions), runs no hook. Restart options: `herdr server stop` ends all panes; live handoff exists only as `herdr update --handoff`.
+- Real bridges: instead of restarting servers, the user ran the hook command (`python3 -m herdr_bridge.launch` with HERDR_SOCKET_PATH + HERDR_PLUGIN_STATE_DIR) for default, personal, work. Result CONFIRMED: one bridge per session, per-session `.log`/`.lock`/`spaces-<session>.json` in herdr's plugin state dir; mirrors 5/10/1 = agent panes 5/10/1, no duplicates, no errors; 9 Spaces. Two bridges writing `herdr-app` at once hit one DocConflict, retried fine.
+- Not yet seen: the hook firing on a real server start/handoff (it will at the next one).
+- Observation: some default-session Spaces are named `formal-request-bot (-)` / `interactive-directory (!)`; GUESS these are the workspace labels as herdr reports them (check whether herdr adds the marker; if it changes with state, Space names would churn).
+
+## 2026-12-07 — Ticket 09 (end-to-end + phone checklist): v1 done
+- Script `python3 -m tests.live.e2e_v1 run [--keep] | phone [--answers yyyy] | cleanup`, against the plugin-launched bridges, one `test-e2e-*` workspace per session; results appended to `~/.local/state/herdr-bridge/e2e/results.log`.
+- Mac side, all PASS (CONFIRMED): (1) mirror in all 3 sessions 0.21 s after report, status changes 0.10-0.11 s; (3) mirror held at the exact inner size after start/split/zoom on/zoom off (~0.25 s); (4) SIGKILL of the personal bridge + hook relaunch: one bridge, 11/11 live mirrors adopted at the same addresses, mirrored panes == agent panes, no duplicates/finished leftovers/duplicate Spaces; (5) pane close removes mirror + Space block, dismissal holds through working, blocked revives (new address); (6) after `hc kill` of a mirror the pane exists and the fake agent keeps ticking.
+- This run the fake agent's own pty DID follow split/zoom (92x48, back to 188x50) on an unviewed throwaway workspace, unlike the earlier split-tab test failure: the "only resized while viewed" GUESS is not confirmed.
+- Phone (user, all yes): Inbox lists the 3 agents with status; typing reaches the agent; after fully closing the app the Mac-side sizes were right (177x50, 190x50); closing a mirror from the app dismissed it and changed nothing else.
+- The app offers **Stop** and **Close terminal** (no "kill"). **Stop** = hc `terminal.interrupt` ("press the stop key: esc if it reports status, else ctrl+c"); the mirror passes it through, so it reaches the **real agent**: the fake agent got `^C` and exited (CONFIRMED by its pane output, last tick 12 s before the close). For a real agent that means Stop interrupts it (its turn), by design of the app; the user saw no immediate effect on the phone. **Close terminal** ends the mirror -> dismissed (CONFIRMED). Decision for the user: keep Stop passing through (phone can stop an agent) or swallow it in the mirror.
+- Review fixes to the e2e script: workspaces are tracked the moment they exist; cleanup also closes stray `test-e2e-*` workspaces and keeps unclosed ones in its state; each check runs guarded (an error is a FAIL, the report is always written); restart check compares only panes mirrored before the kill; bridge pid read without taking the lock. Re-run after the fixes: all PASS. The fake agent's pty this time stayed 38x64 after the split (it followed in the previous run): herdr's pty resizing for unviewed workspaces is inconsistent; recorded as INFO only.
+- Decision (user, 2026-12-07): **Stop** in the app keeps passing through to the real agent (interrupts it; useful from the phone). The mirror does not swallow the stop key. Only **Close terminal** (ending the mirror) is covered by "never affects the real agent".
+
+Decision (user, 2026-12-07): the anchor give-up rule stays: after 5 quick deaths in a row (each
+within 10 s of starting) the bridge stops respawning that anchor. `CLAUDE.md` now describes the v1
+code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **Block**.

@@ -1,0 +1,77 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+A bridge that makes agents running in the herdr TUI visible and drivable from the official Herdr
+mobile/desktop apps, which only talk to herdr-core (`hc`). Status: v1 complete (tickets 01–11),
+installed as a linked herdr plugin with a bridge running in each session. Read `GLOSSARY.md`
+(vocabulary), `docs/adr/` (decisions), `docs/FINDINGS.md` (spike results, design decisions, per-ticket
+findings) before working. Local, untracked notes (not in the public repo): the current status is in
+`.scratch/herdr-bridge-v1/handoff.md` and the original brief in `.scratch/original-brief.md`.
+
+## Architecture (decided, see ADRs)
+- One **bridge** per herdr session, started detached by a herdr plugin `[[startup]]` hook, bound to
+  that session's `HERDR_SOCKET_PATH`; Python 3 stdlib only (ADR 0002).
+- Per **agent pane**: one **mirror** (hc terminal running `herdr agent attach <pane>`, announcing its
+  **Inbox status** via OSC 7501) and one **anchor** (an `hc attach` viewer in a pty sized to the pane's
+  inner size, resized on herdr `layout.updated`).
+- The phone resizes the agent while the app is open; accepted (ADR 0001).
+- Bridge logic talks to the world only through a herdr port and a core port.
+- One app **Space** per herdr workspace, kept in the hc doc `herdr-app` by read-modify-write; the
+  bridge only changes Spaces it owns.
+
+## Code map
+- `herdr-plugin.toml`: plugin manifest; its `[[startup]]` hook runs `python3 -m herdr_bridge.launch`,
+  which spawns `python3 -m herdr_bridge` detached. The bridge holds `<state>/<session>.lock` (flock)
+  for its whole life and logs to `<state>/<session>.log`.
+- `herdr_bridge/`: `bridge.py` (logic), `ports.py` (port interfaces + events), `herdr_adapter.py` /
+  `core_adapter.py` (real ports), `mirror.py` (the mirror program), `anchor.py`, `control.py`
+  (per-mirror status socket), `spaces.py`, `naming.py`, `launch.py`.
+- State dir: `$HERDR_PLUGIN_STATE_DIR` (`~/.local/state/herdr/plugins/herdr-bridge` under the plugin),
+  else `~/.local/state/herdr-bridge`.
+
+## Running and testing
+- Unit tests (fakes, no herdr needed): `python3 -m unittest discover -s tests -t .`
+- Live tests (throwaway `test-*` workspaces only): `HERDR_BRIDGE_LIVE_TESTS=1 python3 -m unittest
+  discover -s tests -t .`. Known flaky: `test_inner_size_in_a_split_tab_matches_what_the_agent_sees`
+  (herdr doesn't always resize an unviewed workspace's pty).
+- End-to-end + phone checklist: `python3 -m tests.live.e2e_v1 run | phone | cleanup`.
+- Never run the bridge by hand without `--workspace <test workspace>` unless the user says so: the
+  plugin's bridges already cover every pane, and a second unscoped one would resize real agents.
+- Ask before linking/unlinking the plugin or restarting herdr servers (`herdr server stop` ends all
+  panes). Kill a stray bridge by PID (its process shows as `Python`).
+
+## Hard-won facts (CONFIRMED in docs/resize-spike-results.md)
+- hc terminals without an OSC 7501 status are invisible in the phone app.
+- When the last viewer detaches, an hc terminal falls back to 200x120, not its `terminal.run` size.
+- `hc connect` is newline-delimited JSON-RPC; `terminal.attach` needs framed mode, so use `hc attach`
+  in a pty instead.
+- `hc rm` takes one terminal per call.
+- This repo is often worked on from a pane in a non-default herdr session: target a session with
+  `HERDR_SOCKET_PATH=~/.config/herdr[/sessions/<name>]/herdr.sock`.
+- End viewers by terminating the `hc attach` process, never by typing ctrl+\ into it.
+
+## Safety rules when testing
+- Only touch throwaway workspaces/panes you created. Never attach to, send keys to, resize, kill or
+  close the user's real agents.
+- `hc kill`/`hc rm` only on terminals named `spike-*`/`test-*` or labelled `source=herdr-tui` that you created.
+- Phone-side behaviour must be checked by the user; never guess it.
+- The user's real Spaces live in the hc doc `herdr-app`: only read-modify-write it at the read
+  version, and leave every Space the bridge didn't create untouched.
+
+## Spike tools (local branch `prototype/resize-spike`, throwaway, not pushed)
+The resize spike's scripts live only on that branch (`git show prototype/resize-spike:spike/<file>`):
+`hcrpc.py` (one hc JSON-RPC call), `herdr-events.py` (print herdr events), `sized-attach.py`,
+`anchor.py`, `fake-agent.sh` (prints its `stty size`), `mirror-wrapper.sh`, and the phone-test log.
+
+## Agent skills
+
+### Issue tracker
+Issues and specs are local, untracked markdown files under `.scratch/<feature>/` (gitignored). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.

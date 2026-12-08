@@ -1,0 +1,413 @@
+"""The bridge: keeps one herdr session's agent panes mirrored in herdr-core.
+
+Event-driven: everything it does is a reaction to an event from the herdr port.
+"""
+import logging
+import queue
+import threading
+import time
+from pathlib import Path
+
+from dataclasses import dataclass
+
+from .naming import unique_mirror_name
+from .ports import (INBOX_STATES, SOURCE, AgentPane, AnchorDied, CorePort, HerdrPort,
+                    ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
+                    PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
+from .spaces import DesiredSpace, SpaceSync, space_name
+
+log = logging.getLogger("herdr_bridge")
+
+# An anchor that dies within ANCHOR_QUICK_DEATH seconds of starting counts as a quick death;
+# after ANCHOR_MAX_QUICK_DEATHS in a row the bridge gives up on it (e.g. its mirror is gone)
+# instead of respawning it in a tight loop.
+ANCHOR_QUICK_DEATH = 10.0
+ANCHOR_MAX_QUICK_DEATHS = 5
+
+def inbox_state(herdr_status: str) -> str:
+    """herdr working|blocked|done|idle map 1:1; anything else (unknown) shows as idle."""
+    return herdr_status if herdr_status in INBOX_STATES else "idle"
+
+
+@dataclass
+class TrackedPane:
+    """Everything the bridge holds for one pane that has a mirror. Per-pane state (e.g. the
+    status subscription, ticket 05) hangs here and lives exactly as long as the mirror."""
+    pane_id: str
+    address: str  # hc address of the mirror
+    name: str
+    app: str      # the agent the mirror was made for
+    state: str = "idle"  # Inbox state the mirror last announced (the one the bridge knows of)
+    size: Size = None            # the inner size the anchor holds (ticket 04)
+    anchor_started: float = 0.0  # clock time of the last anchor start
+    anchor_quick_deaths: int = 0
+    workspace_label: str = ""   # to recreate the mirror after a dismissal (ticket 06)
+    workspace_id: str = ""      # which Space its block lives in (ticket 11)
+    cwd: str = ""               # the pane's directory, for the Space's folder (ticket 11)
+
+
+class Bridge:
+    def __init__(self, herdr: HerdrPort, core: CorePort, clock=time.monotonic):
+        self.herdr = herdr
+        self.core = core
+        self.clock = clock
+        self.tracked = {}  # pane_id -> TrackedPane
+        self.dismissed = {}  # pane_id -> TrackedPane of a mirror that ended unasked (ticket 06)
+        self._inbox = queue.Queue()  # herdr events and core-side events, handled by run()
+        # Adoption (ticket 07): live mirrors left by an earlier bridge, pane_id -> [MirrorInfo],
+        # until a PanePresent adopts one or ListingComplete removes the rest.
+        self._leftovers = {}
+        # App Spaces (ticket 11): one per workspace, in the herdr-app doc. Nothing is pruned
+        # before the startup listing is complete, so a restart does not flicker them away.
+        self.spaces = SpaceSync(core, herdr.session, getattr(herdr, "workspace_id", None))
+        self.workspace_labels = {}  # workspace key -> current label
+        self._spaces_ready = False
+
+    @property
+    def mirrors(self) -> dict:
+        """pane_id -> hc address."""
+        return {p: t.address for p, t in self.tracked.items()}
+
+    def run(self):
+        """Handle herdr events and core-side events (anchor deaths) on this one thread: a pump
+        thread feeds the herdr stream into the same queue the core adapter reports into."""
+        inbox = self._inbox
+        self.core.set_anchor_died_handler(lambda address: inbox.put(AnchorDied(address)))
+        self.core.set_mirror_ended_handler(lambda address: inbox.put(MirrorEnded(address)))
+
+        def pump():
+            try:
+                for event in self.herdr.events():
+                    inbox.put(event)
+            except Exception as e:  # a broken stream ends the bridge like a closed socket
+                log.exception("herdr event stream failed")
+                inbox.put(SocketClosed())
+            else:
+                inbox.put(SocketClosed())  # (events() ends with one already; a second is harmless)
+
+        self._load_leftovers()
+        threading.Thread(target=pump, daemon=True, name="herdr-events").start()
+        try:
+            while True:
+                event = inbox.get()
+                if isinstance(event, SocketClosed):
+                    log.info("herdr socket closed or stop requested; stopping")
+                    break
+                self.handle(event)
+        finally:
+            self._clean_stop()
+            self.core.set_anchor_died_handler(None)
+            self.core.set_mirror_ended_handler(None)
+
+    def stop(self):
+        """Make run() return (callable from any thread)."""
+        self._inbox.put(SocketClosed())
+
+    def handle(self, event):
+        if isinstance(event, PanePresent):
+            self._pane_present(event.pane)
+        elif isinstance(event, PaneClosed):
+            self._pane_closed(event.pane_id)
+        elif isinstance(event, PaneResized):
+            self._resize_anchor(event.pane_id, event.inner_size)
+        elif isinstance(event, AnchorDied):
+            self._anchor_died(event.address)
+        elif isinstance(event, StatusChanged):
+            self._status_changed(event.pane_id, event.status)
+        elif isinstance(event, ListingComplete):
+            self._listing_complete()
+        elif isinstance(event, MirrorEnded):
+            self._mirror_ended(event.address)
+        elif isinstance(event, WorkspaceRenamed):
+            self.workspace_labels[event.workspace_id] = event.label
+            self._sync_spaces()
+
+    def _status_changed(self, pane_id, herdr_status):
+        tracked = self.tracked.get(pane_id)
+        if tracked is not None:
+            self._push_status(tracked, inbox_state(herdr_status))
+        elif pane_id in self.dismissed:
+            self._maybe_revive(pane_id, herdr_status)
+
+    def _push_status(self, tracked, state):
+        """Announce `state` on the mirror unless it already shows it. A failed push is logged and
+        not recorded, so the next change tries again."""
+        if state == tracked.state:
+            return
+        try:
+            self.core.set_status(tracked.address, tracked.pane_id, state, tracked.app)
+        except Exception:
+            log.exception("could not set status %s on mirror %s", state, tracked.address)
+            return
+        tracked.state = state
+
+    def _pane_present(self, pane):
+        self.workspace_labels[pane.workspace_id or pane.workspace_label] = pane.workspace_label
+        # A pane whose agent is gone (back to a shell) keeps its mirror, and the same agent
+        # restarting reuses it. A different agent replaces it (hc can't rename a terminal), so
+        # the phone shows the right name and app.
+        if pane.pane_id in self.dismissed:
+            if pane.agent is None or not self._maybe_revive(pane.pane_id, pane.status, pane):
+                log.info("pane %s not mirrored: its mirror was dismissed (waits for blocked or done)",
+                         pane.pane_id)
+                return
+        tracked = self.tracked.get(pane.pane_id)
+        if pane.agent is None:
+            if tracked is not None:  # the agent exited: the kept mirror must not keep a stale status
+                self._push_status(tracked, "idle")
+            else:
+                log.info("pane %s not mirrored: plain shell, no agent detected", pane.pane_id)
+            return
+        if tracked is not None:
+            if tracked.app == pane.agent:
+                self._resize_anchor(pane.pane_id, pane.inner_size)
+                self._push_status(tracked, inbox_state(pane.status))
+                where = (pane.workspace_label, pane.workspace_id, pane.cwd)
+                if where != (tracked.workspace_label, tracked.workspace_id, tracked.cwd):
+                    # its Space must follow (e.g. a rename whose event was missed)
+                    (tracked.workspace_label, tracked.workspace_id, tracked.cwd) = where
+                    self._sync_spaces()
+                return
+            log.info("pane %s now runs %s (was %s); replacing mirror %s", pane.pane_id,
+                     pane.agent, tracked.app, tracked.address)
+            self._pane_closed(pane.pane_id, sync_spaces=False)
+        if self._adopt(pane):
+            return
+        taken = {t.name for t in self.tracked.values()}
+        taken.update(m.name for ms in self._leftovers.values() for m in ms)
+        name = unique_mirror_name(self.herdr.session, pane.workspace_label, pane.agent, taken)
+        spec = MirrorSpec(
+            name=name,
+            labels={"source": SOURCE, "herdr_session": self.herdr.session,
+                    "herdr_pane": pane.pane_id},
+            size=pane.inner_size,
+            pane_id=pane.pane_id,
+            app=pane.agent,
+            state=inbox_state(pane.status),
+        )
+        try:
+            address = self.core.create_mirror(spec)
+        except Exception:  # one bad pane must not stop the bridge
+            log.exception("could not create mirror for pane %s", pane.pane_id)
+            self._sync_spaces()  # (a replaced mirror's block must not point at its old address)
+            return
+        tracked = TrackedPane(pane.pane_id, address, name, pane.agent, spec.state,
+                              size=spec.size, workspace_label=pane.workspace_label,
+                              workspace_id=pane.workspace_id, cwd=pane.cwd)
+        self.tracked[pane.pane_id] = tracked
+        self.herdr.track_pane(pane.pane_id)
+        self._start_anchor(tracked)
+        self._sync_spaces()
+        log.info("mirror %s (%s) for pane %s at %dx%d (%s)", name, address, pane.pane_id,
+                 spec.size.cols, spec.size.rows, spec.state)
+
+    def _pane_closed(self, pane_id, sync_spaces=True):
+        tracked = self.tracked.pop(pane_id, None)
+        if tracked is None:
+            if self.dismissed.pop(pane_id, None) is not None:  # nothing left but the tracking
+                self.herdr.untrack_pane(pane_id)
+            return
+        self.herdr.untrack_pane(pane_id)
+        try:
+            self.core.remove_mirror(tracked.address)
+            log.info("pane %s closed; removed mirror %s", pane_id, tracked.address)
+        except Exception:
+            log.exception("could not remove mirror %s for closed pane %s", tracked.address, pane_id)
+        # After the mirror is gone, so "pane gone" and "mirror gone" are as close together as
+        # they were before anchors; the anchor's hc attach ends by itself with its terminal.
+        try:
+            self.core.stop_anchor(tracked.address)
+        except Exception:
+            log.exception("could not stop anchor of %s", tracked.address)
+        if sync_spaces:
+            self._sync_spaces()
+
+    # ---- app Spaces (ticket 11) ----
+
+    def _sync_spaces(self, prune=None):
+        """Bring the bridge's Spaces in the herdr-app doc in line with the tracked mirrors (one
+        Space per workspace, a block per mirror). Failures are logged inside; never raises."""
+        by_ws = {}
+        for t in self.tracked.values():
+            key = t.workspace_id or t.workspace_label
+            ws = by_ws.get(key)
+            if ws is None:
+                label = self.workspace_labels.get(key) or t.workspace_label or key
+                ws = by_ws[key] = DesiredSpace(
+                    key, space_name(label, self.herdr.session), t.cwd or str(Path.home()))
+            ws.blocks.append((t.pane_id, t.address))
+        self.spaces.sync(list(by_ws.values()),
+                         prune=self._spaces_ready if prune is None else prune)
+
+    # ---- adoption and clean stop (ticket 07) ----
+
+    def _load_leftovers(self):
+        """Read this session's mirrors left by an earlier bridge. Finished ones go at once; live
+        ones wait for their pane to be announced (adopted) or for ListingComplete (removed)."""
+        self._leftovers = {}
+        try:
+            found = self.core.session_mirrors(self.herdr.session)
+        except Exception:
+            log.exception("could not list leftover mirrors; starting without adoption")
+            return
+        for info in found:
+            if info.live:
+                self._leftovers.setdefault(info.pane_id, []).append(info)
+            else:
+                log.info("removing finished leftover mirror %s", info.address)
+                self._remove_leftover(info)
+
+    def _remove_leftover(self, info):
+        try:
+            self.core.remove_mirror(info.address)
+        except Exception:
+            log.exception("could not remove leftover mirror %s", info.address)
+
+    def _adopt(self, pane) -> bool:
+        """Take over a leftover live mirror of this pane instead of creating a new one."""
+        infos = self._leftovers.pop(pane.pane_id, None)
+        if not infos:
+            return False
+        keep, extras = infos[0], infos[1:]
+        for extra in extras:
+            log.info("removing duplicate leftover mirror %s of pane %s", extra.address, pane.pane_id)
+            self._remove_leftover(extra)
+        # state "" = unknown: the first push always announces the pane's current status
+        tracked = TrackedPane(pane.pane_id, keep.address, keep.name, pane.agent, state="",
+                              size=pane.inner_size, workspace_label=pane.workspace_label,
+                              workspace_id=pane.workspace_id, cwd=pane.cwd)
+        self.tracked[pane.pane_id] = tracked
+        self.herdr.track_pane(pane.pane_id)
+        self._push_status(tracked, inbox_state(pane.status))
+        self._start_anchor(tracked)
+        self._sync_spaces()
+        log.info("adopted mirror %s (%s) for pane %s", keep.name, keep.address, pane.pane_id)
+        return True
+
+    def _listing_complete(self):
+        """Leftovers whose pane never showed up as an agent pane are orphans. A pane that exists
+        outside this bridge's scope (a --workspace filter) is another run's business: untouched."""
+        leftovers, self._leftovers = self._leftovers, {}
+        self._spaces_ready = True
+        self._sync_spaces()  # reconcile: bridge Spaces matching no tracked mirror are removed
+        for pane_id, infos in leftovers.items():
+            try:
+                elsewhere = self.herdr.pane_elsewhere(pane_id)
+            except Exception:
+                log.exception("could not tell whether pane %s is out of scope; leaving its mirror",
+                              pane_id)
+                continue
+            if elsewhere:
+                continue
+            for info in infos:
+                log.info("removing orphaned mirror %s (pane %s is not an agent pane)", info.address,
+                         pane_id)
+                self._remove_leftover(info)
+        try:
+            self.core.sweep_stale()
+        except Exception:
+            log.exception("could not sweep stale mirror control sockets")
+
+    def _clean_stop(self):
+        """Stop every anchor, untrack every pane and remove the mirrors this bridge holds.
+        (Tracked only, so a bridge limited to a workspace never touches another run's mirrors.)"""
+        for pane_id in list(self.tracked):
+            tracked = self.tracked.pop(pane_id)  # popped before removal, like _pane_closed
+            for what, call, arg in (("stop anchor of", self.core.stop_anchor, tracked.address),
+                                    ("untrack pane", self.herdr.untrack_pane, pane_id),
+                                    ("remove mirror", self.core.remove_mirror, tracked.address)):
+                try:
+                    call(arg)
+                except Exception:
+                    log.exception("clean stop: could not %s %s", what, arg)
+        for pane_id in list(self.dismissed):  # their mirrors are gone; only the tracking is left
+            del self.dismissed[pane_id]
+            try:
+                self.herdr.untrack_pane(pane_id)
+            except Exception:
+                log.exception("clean stop: could not untrack pane %s", pane_id)
+        self._sync_spaces(prune=True)  # nothing tracked any more: the bridge's Spaces go
+        log.info("clean stop done")
+
+    # ---- anchors (ticket 04) ----
+
+    def _start_anchor(self, tracked):
+        tracked.anchor_started = self.clock()
+        try:
+            self.core.start_anchor(tracked.address, tracked.size)
+            return True
+        except Exception:  # the mirror still works without its anchor (only the size is at risk)
+            log.exception("could not start anchor for %s", tracked.address)
+            return False
+
+    def _resize_anchor(self, pane_id, size):
+        if pane_id in self.dismissed:  # remembered for when the mirror comes back
+            self.dismissed[pane_id].size = size
+            return
+        tracked = self.tracked.get(pane_id)
+        if tracked is None or tracked.size == size:
+            return
+        tracked.size = size  # remembered even if the resize fails, so a restart uses it
+        try:
+            self.core.resize_anchor(tracked.address, size)
+            log.info("anchor %s -> %dx%d", tracked.address, size.cols, size.rows)
+        except Exception:
+            log.exception("could not resize anchor of %s", tracked.address)
+
+    def _anchor_died(self, address):
+        tracked = next((t for t in self.tracked.values() if t.address == address), None)
+        if tracked is None:
+            return  # a late report for a mirror already removed
+        # A restart that itself fails counts as another quick death and is retried until the
+        # budget runs out.
+        while True:
+            if self.clock() - tracked.anchor_started < ANCHOR_QUICK_DEATH:
+                tracked.anchor_quick_deaths += 1
+            else:
+                tracked.anchor_quick_deaths = 0
+            if tracked.anchor_quick_deaths >= ANCHOR_MAX_QUICK_DEATHS:
+                log.error("anchor of %s keeps dying at once; giving up on it", address)
+                return
+            log.warning("anchor of %s died; restarting", address)
+            if self._start_anchor(tracked):
+                return
+
+    # ---- dismissed mirrors (ticket 06) ----
+
+    def _mirror_ended(self, address):
+        """A mirror finished or was removed. If the bridge still tracks it, nobody here asked
+        (_pane_closed untracks before removing), so it was killed from an app: dismiss it. The
+        pane keeps its status tracking so a blocked/done report can bring the mirror back. The
+        real agent is never touched."""
+        tracked = next((t for t in self.tracked.values() if t.address == address), None)
+        if tracked is None:
+            return  # the end of a mirror the bridge removed, or of a foreign terminal
+        log.info("mirror %s of pane %s ended; dismissed until blocked or done", address,
+                 tracked.pane_id)
+        try:
+            self.core.stop_anchor(address)  # its hc attach ends anyway; this keeps it from restarting
+        except Exception:
+            log.exception("could not stop anchor of %s", address)
+        try:
+            self.core.remove_mirror(address)  # a killed terminal lingers as finished until removed
+        except Exception:
+            log.exception("could not remove ended mirror %s", address)
+        # Only now is the mirror gone from `tracked`: anyone watching `mirrors` sees it vanish
+        # once its terminal is really cleaned up. (The `removed` event this causes finds the
+        # address untracked and is ignored.)
+        del self.tracked[tracked.pane_id]
+        self.dismissed[tracked.pane_id] = tracked
+        self._sync_spaces()
+
+    def _maybe_revive(self, pane_id, herdr_status, pane=None):
+        """Blocked or done ends a dismissal and recreates the mirror (same naming rules, via
+        the normal creation path); anything else leaves it dismissed. True if revived."""
+        if inbox_state(herdr_status) not in ("blocked", "done"):
+            return False
+        dismissed = self.dismissed.pop(pane_id)
+        log.info("pane %s is %s; reviving its dismissed mirror", pane_id, herdr_status)
+        if pane is None:
+            pane = AgentPane(pane_id, dismissed.workspace_label, dismissed.app, herdr_status,
+                             dismissed.size, dismissed.workspace_id, dismissed.cwd)
+        self._pane_present(pane)
+        return True

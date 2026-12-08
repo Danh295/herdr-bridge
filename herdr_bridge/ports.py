@@ -1,0 +1,209 @@
+"""The bridge's two ports and the vocabulary they speak.
+
+The bridge talks to the world only through a HerdrPort (one herdr session) and a CorePort
+(herdr-core). Real adapters live in herdr_adapter.py / core_adapter.py; tests use fakes.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Iterator, Optional, Union
+
+# Inbox states herdr-core understands (OSC 7501 `state=`).
+INBOX_STATES = ("working", "blocked", "done", "idle")
+
+# Label value marking a terminal as a mirror made by a bridge (`source=herdr-tui`).
+SOURCE = "herdr-tui"
+
+
+@dataclass(frozen=True)
+class Size:
+    cols: int
+    rows: int
+
+
+@dataclass(frozen=True)
+class AgentPane:
+    """A herdr pane as the bridge sees it. `agent` is None for plain (non-agent) panes."""
+    pane_id: str
+    workspace_label: str
+    agent: Optional[str]
+    status: str  # herdr agent status: working|blocked|done|idle|unknown
+    inner_size: Size
+    workspace_id: str = ""
+    cwd: str = ""  # the pane's working directory (ticket 11: the Space's folder)
+
+
+# ---- herdr events -------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PanePresent:
+    """A pane and its current state. Sent for every pane at startup and again whenever a pane
+    appears or its agent is detected; idempotent (the bridge treats it as "this is how the
+    pane looks now"). `pane.agent` None means the pane is (or went back to being) a plain shell."""
+    pane: AgentPane
+
+
+@dataclass(frozen=True)
+class PaneClosed:
+    """A pane no longer exists (closed itself, or its workspace was closed)."""
+    pane_id: str
+
+
+@dataclass(frozen=True)
+class PaneResized:
+    """A pane's inner size changed (from herdr `layout.updated`). Ticket 04."""
+    pane_id: str
+    inner_size: Size
+
+
+@dataclass(frozen=True)
+class StatusChanged:
+    """A pane's agent status changed (herdr status: working|blocked|done|idle|unknown). Ticket 05."""
+    pane_id: str
+    status: str
+
+
+@dataclass(frozen=True)
+class ListingComplete:
+    """Sent once, right after the startup PanePresent listing: every pane that exists has been
+    announced. Adoption (ticket 07) removes leftover mirrors whose pane wasn't in the listing."""
+
+
+@dataclass(frozen=True)
+class SocketClosed:
+    """The herdr session's socket closed: the server is gone (or going)."""
+
+
+@dataclass(frozen=True)
+class WorkspaceRenamed:
+    """A workspace got a new label (herdr `workspace.renamed`). Ticket 11 renames its Space."""
+    workspace_id: str
+    label: str
+
+
+HerdrEvent = Union[PanePresent, PaneClosed, PaneResized, StatusChanged, ListingComplete,
+                   SocketClosed, WorkspaceRenamed]
+
+
+@dataclass(frozen=True)
+class MirrorEnded:
+    """A mirror terminal finished or disappeared (core side, from hc events) - whether or not the
+    bridge asked. The bridge ignores ends of mirrors it no longer tracks. Ticket 06."""
+    address: str
+
+
+@dataclass(frozen=True)
+class MirrorInfo:
+    """A mirror as found in herdr-core (session_mirrors). Ticket 07."""
+    address: str
+    name: str
+    pane_id: str  # its herdr_pane label
+    live: bool    # False: finished (exited/killed but not yet removed)
+
+
+@dataclass(frozen=True)
+class AnchorDied:
+    """A mirror's anchor viewer ended without the bridge stopping it (core side). Ticket 04."""
+    address: str  # the mirror's hc address
+
+
+class HerdrPort(ABC):
+    """One herdr session."""
+
+    @property
+    @abstractmethod
+    def session(self) -> str:
+        """Stable identity of the session (e.g. `default`, `personal`)."""
+
+    @abstractmethod
+    def events(self) -> Iterator[HerdrEvent]:
+        """Blocking stream of events: first one PanePresent per existing pane, then live events.
+
+        Ends after SocketClosed."""
+
+    def track_pane(self, pane_id: str) -> None:
+        """The bridge started tracking this pane (it has a mirror): deliver its StatusChanged
+        events from now on. Default no-op; ticket 05 implements it (per-pane subscription, or
+        nothing if a session-wide event already carries status)."""
+
+    def untrack_pane(self, pane_id: str) -> None:
+        """The bridge stopped tracking this pane: stop its per-pane events. Ticket 05."""
+
+    def pane_elsewhere(self, pane_id: str) -> bool:
+        """True if the pane exists but outside this port's scope (e.g. another workspace than the
+        one the port is limited to). Adoption leaves such panes' mirrors alone. Ticket 07."""
+        return False
+
+
+# ---- core -------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class MirrorSpec:
+    """Everything needed to create a mirror in herdr-core."""
+    name: str
+    labels: dict = field(hash=False)
+    size: Size
+    pane_id: str
+    app: str     # announced app (the herdr agent name)
+    state: str   # initial Inbox state, one of INBOX_STATES
+
+
+class DocConflict(Exception):
+    """doc_set was given a version that is no longer current: re-read and retry. Ticket 11."""
+
+
+class CorePort(ABC):
+    """herdr-core (`hc`)."""
+
+    @abstractmethod
+    def create_mirror(self, spec: MirrorSpec) -> str:
+        """Create a mirror terminal; return its hc address (e.g. `t7`)."""
+
+    @abstractmethod
+    def remove_mirror(self, address: str) -> None:
+        """Kill (if live) and remove a mirror terminal."""
+
+    def session_mirrors(self, session: str) -> list:
+        """MirrorInfo for every terminal labelled source=herdr-tui and herdr_session=`session`,
+        live or finished. Never anything else. Ticket 07."""
+        raise NotImplementedError
+
+    def set_mirror_ended_handler(self, handler) -> None:
+        """Call `handler(address)` (from any thread) whenever a source=herdr-tui terminal
+        finishes or is removed; `None` unregisters. Default: never reports. Ticket 06."""
+
+    def sweep_stale(self) -> None:
+        """Remove leftovers of dead mirrors that are not terminals (e.g. control sockets nothing
+        listens on). Default no-op. Ticket 07."""
+
+    # ---- anchors (ticket 04) ----
+    def start_anchor(self, address: str, size: Size) -> None:
+        """Keep a viewer attached to the mirror at `size` (an `hc attach` in a sized pty)."""
+        raise NotImplementedError
+
+    def resize_anchor(self, address: str, size: Size) -> None:
+        raise NotImplementedError
+
+    def stop_anchor(self, address: str) -> None:
+        """Stop the anchor by terminating its process (never by typing a detach key)."""
+        raise NotImplementedError
+
+    def set_anchor_died_handler(self, handler) -> None:
+        """Call `handler(address)` (from any thread) whenever an anchor ends without
+        stop_anchor having been called; `None` unregisters. Default: anchors never report."""
+
+    # ---- Inbox status (ticket 05) ----
+    def set_status(self, address: str, pane_id: str, state: str, app: str) -> None:
+        """Push a new Inbox status to a running mirror (over its control channel)."""
+        raise NotImplementedError
+
+    # ---- documents (ticket 11: app Spaces live in the `herdr-app` doc) ----
+    def doc_get(self, name: str):
+        """Return `(version, value)` of an hc document; value None (and its version) if absent."""
+        raise NotImplementedError
+
+    def doc_set(self, name: str, value, version) -> None:
+        """Write a document at `version` (the one doc_get returned). Raises DocConflict if the
+        document changed since."""
+        raise NotImplementedError

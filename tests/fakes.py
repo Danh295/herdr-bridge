@@ -1,0 +1,140 @@
+"""In-memory fakes for the bridge's ports."""
+from herdr_bridge.ports import (AgentPane, CorePort, DocConflict, HerdrPort, MirrorInfo, MirrorSpec, PanePresent,
+                                SocketClosed)
+
+
+class FakeHerdr(HerdrPort):
+    """Replays `events` (AgentPane items are shorthand for PanePresent), then SocketClosed."""
+
+    def __init__(self, events=(), session="default"):
+        self._session = session
+        self.tracked = set()
+        self.elsewhere = set()  # pane ids existing outside the bridge's scope (ticket 07)
+        self._events = [PanePresent(e) if isinstance(e, AgentPane) else e for e in events]
+
+    @property
+    def session(self):
+        return self._session
+
+    def events(self):
+        yield from self._events
+        yield SocketClosed()
+
+    def track_pane(self, pane_id):
+        self.tracked.add(pane_id)
+
+    def untrack_pane(self, pane_id):
+        self.tracked.discard(pane_id)
+
+    def pane_elsewhere(self, pane_id):
+        return pane_id in self.elsewhere
+
+
+class FakeCore(CorePort):
+    def __init__(self):
+        self.mirrors = {}  # address -> MirrorSpec (live mirrors)
+        self.created = []  # every spec ever created, in order
+        self.anchors = {}
+        self.statuses = {}
+        self.removed = []            # addresses passed to remove_mirror, in order
+        self.leftovers = []          # MirrorInfo found at start that this fake didn't create
+        self.leftover_sessions = {}  # address -> session, for leftovers of other sessions
+        self.on_mirror_ended = None
+        self._next = 1
+        self.docs = {}            # name -> (version: int, value) (ticket 11)
+        self.doc_writes = []      # (name, value) of every successful doc_set
+        self.doc_conflicts = 0    # doc_set raises DocConflict this many more times
+
+    def create_mirror(self, spec: MirrorSpec) -> str:
+        addr = f"t{self._next}"
+        self._next += 1
+        self.mirrors[addr] = spec
+        self.created.append(spec)
+        return addr
+
+    def remove_mirror(self, address: str) -> None:
+        if address in self.mirrors:
+            del self.mirrors[address]
+        else:  # a seeded leftover (ticket 07)
+            self.leftovers = [m for m in self.leftovers if m.address != address]
+        self.removed.append(address)
+
+    # ---- tickets 06/07 seams ----
+    def session_mirrors(self, session):
+        """Live mirrors this fake created (for `session`), plus `self.leftovers` (MirrorInfo seeded
+        by a test: finished ones, orphans, other sessions' - filter those by `leftover_sessions`)."""
+        live = [MirrorInfo(a, s.name, s.pane_id, True) for a, s in self.mirrors.items()
+                if s.labels.get("herdr_session") == session]
+        return live + [m for m in self.leftovers
+                       if self.leftover_sessions.get(m.address, session) == session]
+
+    def set_mirror_ended_handler(self, handler):
+        self.on_mirror_ended = handler
+
+    def end_mirror(self, address):
+        """Simulate a mirror killed from an app: it ends without the bridge asking."""
+        self.mirrors.pop(address, None)
+        if self.on_mirror_ended:
+            self.on_mirror_ended(address)
+
+    # anchors: address -> current size; statuses: address -> list of (state, app) pushed
+    def start_anchor(self, address, size):
+        self.anchors[address] = size
+
+    def resize_anchor(self, address, size):
+        self.anchors[address] = size
+
+    def stop_anchor(self, address):
+        self.anchors.pop(address, None)
+
+    def set_status(self, address, pane_id, state, app):
+        self.statuses.setdefault(address, []).append((state, app))
+
+    # ---- documents (ticket 11) ----
+    def doc_get(self, name):
+        return self.docs.get(name, (0, None))
+
+    def doc_set(self, name, value, version):
+        current = self.docs.get(name, (0, None))[0]
+        if self.doc_conflicts > 0:  # someone else wrote in between: bump the version
+            self.doc_conflicts -= 1
+            self.docs[name] = (current + 1, self.docs.get(name, (0, None))[1])
+            raise DocConflict(name)
+        if version != current:
+            raise DocConflict(name)
+        self.docs[name] = (current + 1, value)
+        self.doc_writes.append((name, value))
+
+    def by_pane(self, pane_id):
+        return [m for m in self.mirrors.values() if m.pane_id == pane_id]
+
+
+class AnchorFakeCore(FakeCore):
+    """FakeCore that can also report an anchor dying, like the real core adapter does."""
+
+    def __init__(self):
+        super().__init__()
+        self.on_anchor_died = None
+        self.start_failures = 0  # next N start_anchor calls raise
+
+    def set_anchor_died_handler(self, handler):
+        self.on_anchor_died = handler
+
+    def start_anchor(self, address, size):
+        if self.start_failures:
+            self.start_failures -= 1
+            raise RuntimeError("spawn_failed")
+        super().start_anchor(address, size)
+
+    def kill_anchor(self, address):
+        """The anchor's process ended on its own."""
+        self.anchors.pop(address, None)
+        self.on_anchor_died(address)
+
+
+def play(bridge):
+    """Run `bridge` to the end of its events, WITHOUT the clean stop that closing the socket
+    normally triggers, so a test can inspect what the bridge made. (Clean stop has its own tests.)"""
+    bridge._clean_stop = lambda: None
+    bridge.run()
+    return bridge

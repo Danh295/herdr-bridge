@@ -1,0 +1,13 @@
+id = "herdr-bridge"
+name = "Herdr Bridge"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Mirror agent panes into herdr-core so the official Herdr mobile and desktop apps can see and drive them"
+platforms = ["macos", "linux"]
+
+# One-shot: starts a detached bridge for the session whose server ran the hook (identified by the
+# injected HERDR_SOCKET_PATH) and exits. A lock in HERDR_PLUGIN_STATE_DIR keeps it to one bridge
+# per session, so a re-run or a live handoff never starts a second. Runs with the plugin directory
+# as cwd, which is what makes `-m herdr_bridge.launch` importable.
+[[startup]]
+command = ["python3", "-m", "herdr_bridge.launch"]
