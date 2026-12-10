@@ -107,7 +107,7 @@ if __name__ == "__main__":
 def layout(*rects, zoomed=False, area=(182, 50)):
     """A `session.snapshot` layout: rects are (pane_id, width, height)."""
     return {"zoomed": zoomed, "area": {"width": area[0], "height": area[1]},
-            "panes": [{"pane_id": p, "rect": {"width": w, "height": h}} for p, w, h in rects]}
+            "panes": [{"pane_id": p, "rect": {"x": 0, "y": 0, "width": w, "height": h}} for p, w, h in rects]}
 
 
 class ResyncLayouts(unittest.TestCase):

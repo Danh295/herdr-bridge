@@ -159,3 +159,8 @@ Design as built:
 Decision (user, 2026-12-07): the anchor give-up rule stays: after 5 quick deaths in a row (each
 within 10 s of starting) the bridge stops respawning that anchor. `CLAUDE.md` now describes the v1
 code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **Block**.
+
+## 2026-12-10: Spaces keep the panes' arrangement
+- Bug (user): two stacked panes beside a tall one showed as three side by side. Cause: `desired_spaces` put every block in one flat row and the panes' rects from herdr were dropped.
+- The app nests `{"type": "row"|"column", "id": "s<32hex>", "children": [...]}` and sizes children with `"size": {"weight": <relative>}`. CONFIRMED in the `herdr-app` doc (a Space arranged in the app).
+- Fix: each pane's rect (`Place`) is turned into nested rows/columns by straight cuts; moves arrive as `LayoutChanged`. herdr tabs stand side by side in the Space's one tab. The TUI wins: rearranging a bridge Space in the app is undone on the next sync.

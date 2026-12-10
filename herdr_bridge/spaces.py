@@ -44,16 +44,82 @@ def block_id(session: str, workspace_key: str, pane_id: str) -> str:
 
 @dataclass
 class DesiredSpace:
-    """One workspace's Space: its key (workspace id), name, folder and (pane id, mirror address)
-    blocks in order."""
+    """One workspace's Space: its key (workspace id), name, folder, (pane id, mirror address)
+    blocks, and the Place of each pane in herdr (pane id -> Place; any may be missing)."""
     key: str
     name: str
     folder: str
     blocks: list = field(default_factory=list)
+    places: dict = field(default_factory=dict)
 
 
 def space_name(label: str, session: str) -> str:
     return label if session == "default" else f"{label} ({session})"
+
+
+def split_id(session: str, workspace_key: str, pane_ids) -> str:
+    return "s" + _digest(session, workspace_key, "split", *pane_ids)
+
+
+# axis -> (node type, where a pane starts, how far it extends), for panes side by side / stacked
+_AXES = (("row", lambda p: p.x, lambda p: p.width), ("column", lambda p: p.y, lambda p: p.height))
+
+
+def _cut(panes, start, extent) -> list:
+    """`panes` ((pane id, Place) pairs) as groups separated by straight cuts across the axis."""
+    groups, end = [], None
+    for pane in sorted(panes, key=lambda pane: start(pane[1])):
+        place = pane[1]
+        if end is None or start(place) >= end:
+            groups.append([])
+            end = start(place)
+        groups[-1].append(pane)
+        end = max(end, start(place) + extent(place))
+    return groups
+
+
+def _arrange(panes, leaf, sid) -> dict:
+    """The panes of one herdr tab as nested row/column nodes. herdr tabs are made by splitting,
+    so some straight cut always separates them; panes without a mirror are simply absent."""
+    if len(panes) == 1:
+        return leaf(panes[0][0])
+    for kind, start, extent in _AXES:
+        groups = _cut(panes, start, extent)
+        if len(groups) > 1:
+            children = [_arrange(g, leaf, sid) for g in groups]
+            # Weights average 1, as the app writes them. Rounded, so that resizing the terminal
+            # window (same proportions) changes nothing.
+            extents = [max(start(p) + extent(p) for _, p in g) - min(start(p) for _, p in g)
+                       for g in groups]
+            for child, size in zip(children, extents):
+                child["size"] = {"weight": round(size * len(extents) / max(1, sum(extents)), 2)}
+            return {"type": kind, "id": sid([p for p, _ in panes]), "children": children}
+    # overlapping rects (shouldn't happen): side by side
+    return {"type": "row", "id": sid([p for p, _ in panes]),
+            "children": [leaf(p) for p, _ in panes]}
+
+
+def _root(session: str, ws: DesiredSpace, root_id: str) -> dict:
+    """The Space's root row: the panes arranged as in herdr. Tabs stand side by side, then any
+    pane whose place isn't known."""
+    addresses = dict(ws.blocks)
+    tabs = {}  # herdr tab id -> [(pane id, Place)]
+    for pane_id, _ in ws.blocks:
+        if pane_id in ws.places:
+            tabs.setdefault(ws.places[pane_id].tab_id, []).append((pane_id, ws.places[pane_id]))
+
+    def leaf(pane_id):
+        return {"type": "block", "id": block_id(session, ws.key, pane_id),
+                "content": {"terminal": addresses[pane_id]}}
+
+    def sid(pane_ids):
+        return split_id(session, ws.key, sorted(pane_ids))
+
+    children = [_arrange(panes, leaf, sid) for panes in tabs.values()]
+    children += [leaf(p) for p, _ in ws.blocks if p not in ws.places]
+    if len(children) == 1 and children[0]["type"] == "row":
+        children = children[0]["children"]
+    return {"type": "row", "id": root_id, "children": children}
 
 
 def desired_spaces(session: str, workspaces) -> dict:
@@ -70,9 +136,7 @@ def desired_spaces(session: str, workspaces) -> dict:
             "tabs": [{
                 "id": tid,
                 "name": "main",
-                "root": {"type": "row", "id": tid, "children": [
-                    {"type": "block", "id": block_id(session, ws.key, pane_id),
-                     "content": {"terminal": address}} for pane_id, address in ws.blocks]},
+                "root": _root(session, ws, tid),
             }],
         }
     return out

@@ -23,6 +23,16 @@ class Size:
 
 
 @dataclass(frozen=True)
+class Place:
+    """Where a pane sits in its herdr tab, in cells (unzoomed). A Space is arranged by it."""
+    tab_id: str
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
 class AgentPane:
     """A herdr pane as the bridge sees it. `agent` is None for plain (non-agent) panes."""
     pane_id: str
@@ -32,6 +42,7 @@ class AgentPane:
     inner_size: Size
     workspace_id: str = ""
     cwd: str = ""  # the pane's working directory (ticket 11: the Space's folder)
+    place: Optional[Place] = None
 
 
 # ---- herdr events -------------------------------------------------------------------------
@@ -55,6 +66,12 @@ class PaneResized:
     """A pane's inner size changed (from herdr `layout.updated`). Ticket 04."""
     pane_id: str
     inner_size: Size
+
+
+@dataclass(frozen=True)
+class LayoutChanged:
+    """Panes moved or changed proportions in their tab. Only those that did are listed."""
+    places: dict  # pane_id -> Place
 
 
 @dataclass(frozen=True)
@@ -82,8 +99,8 @@ class WorkspaceRenamed:
     label: str
 
 
-HerdrEvent = Union[PanePresent, PaneClosed, PaneResized, StatusChanged, ListingComplete,
-                   SocketClosed, WorkspaceRenamed]
+HerdrEvent = Union[PanePresent, PaneClosed, PaneResized, LayoutChanged, StatusChanged,
+                   ListingComplete, SocketClosed, WorkspaceRenamed]
 
 
 @dataclass(frozen=True)

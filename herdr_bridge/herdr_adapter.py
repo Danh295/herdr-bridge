@@ -12,8 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
-from .ports import (AgentPane, HerdrEvent, HerdrPort, ListingComplete, PaneClosed, PanePresent, PaneResized,
-                    Size, SocketClosed, StatusChanged, WorkspaceRenamed)
+from .ports import (AgentPane, HerdrEvent, HerdrPort, LayoutChanged, ListingComplete, PaneClosed,
+                    PanePresent, PaneResized, Place, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
 
 log = logging.getLogger("herdr_bridge")
 
@@ -65,10 +65,19 @@ def inner_sizes(layouts) -> dict:
     return sizes
 
 
+def pane_places(layouts) -> dict:
+    """pane_id -> Place. In a zoomed tab the rects stay those of the unzoomed layout, which is
+    the arrangement wanted here."""
+    return {p["pane_id"]: Place(layout.get("tab_id", ""), p["rect"]["x"], p["rect"]["y"],
+                                p["rect"]["width"], p["rect"]["height"])
+            for layout in layouts for p in layout.get("panes", [])}
+
+
 def panes_from_snapshot(snapshot, workspace_id: Optional[str] = None) -> list:
     labels = {w["workspace_id"]: w.get("label") or w["workspace_id"]
               for w in snapshot.get("workspaces", [])}
     sizes = inner_sizes(snapshot.get("layouts", []))
+    places = pane_places(snapshot.get("layouts", []))
     out = []
     for p in snapshot.get("panes", []):
         if workspace_id and p.get("workspace_id") != workspace_id:
@@ -83,6 +92,7 @@ def panes_from_snapshot(snapshot, workspace_id: Optional[str] = None) -> list:
             inner_size=sizes[p["pane_id"]],
             workspace_id=p.get("workspace_id", ""),
             cwd=p.get("cwd") or "",
+            place=places.get(p["pane_id"]),
         ))
     return out
 
@@ -99,12 +109,15 @@ class EventTranslator:
         self.list_panes = list_panes
         self.pane_workspace = {}  # pane_id -> workspace_id, every pane announced and still open
         self.pane_size = {}       # pane_id -> last inner size announced (ticket 04)
+        self.pane_place = {}      # pane_id -> last place announced
 
     def seed(self, panes) -> list:
         """The startup listing, as PanePresent events."""
         for p in panes:
             self.pane_workspace[p.pane_id] = p.workspace_id
             self.pane_size[p.pane_id] = p.inner_size
+            if p.place is not None:
+                self.pane_place[p.pane_id] = p.place
         return [PanePresent(p) for p in panes]
 
     def translate(self, msg: dict) -> list:
@@ -121,12 +134,14 @@ class EventTranslator:
         if kind == "pane_closed":
             self.pane_workspace.pop(data.get("pane_id"), None)
             self.pane_size.pop(data.get("pane_id"), None)
+            self.pane_place.pop(data.get("pane_id"), None)
             return [PaneClosed(data["pane_id"])]
         if kind == "workspace_closed":
             gone = [p for p, w in self.pane_workspace.items() if w == data.get("workspace_id")]
             for p in gone:
                 del self.pane_workspace[p]
                 self.pane_size.pop(p, None)
+                self.pane_place.pop(p, None)
             return [PaneClosed(p) for p in gone]
         if kind == "workspace_renamed":
             # data: {"label", "type": "workspace_renamed", "workspace_id"} (docs/FINDINGS.md)
@@ -139,13 +154,18 @@ class EventTranslator:
 
     def resync(self, layouts) -> list:
         """PaneResized for every known pane whose inner size in `layouts` differs from the last
-        one announced. Used for `layout_updated` and for the periodic re-read that catches
+        one announced, then one LayoutChanged with the panes whose place does. Used for `layout_updated` and for the periodic re-read that catches
         terminal-window resizes, which herdr announces with no event (docs/FINDINGS.md)."""
         out = []
         for pane_id, size in inner_sizes(layouts).items():
             if pane_id in self.pane_size and self.pane_size[pane_id] != size:
                 self.pane_size[pane_id] = size
                 out.append(PaneResized(pane_id, size))
+        moved = {pane_id: place for pane_id, place in pane_places(layouts).items()
+                 if pane_id in self.pane_place and self.pane_place[pane_id] != place}
+        if moved:
+            self.pane_place.update(moved)
+            out.append(LayoutChanged(moved))
         return out
 
 

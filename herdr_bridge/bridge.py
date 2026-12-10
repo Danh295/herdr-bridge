@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from .naming import unique_mirror_name
 from .ports import (INBOX_STATES, SOURCE, AgentPane, AnchorDied, CorePort, HerdrPort,
                     ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
-                    PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
+                    LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
 from .spaces import DesiredSpace, SpaceSync, space_name
 
 log = logging.getLogger("herdr_bridge")
@@ -61,6 +61,7 @@ class Bridge:
         # before the startup listing is complete, so a restart does not flicker them away.
         self.spaces = SpaceSync(core, herdr.session, getattr(herdr, "workspace_id", None))
         self.workspace_labels = {}  # workspace key -> current label
+        self.places = {}  # pane_id -> Place in its herdr tab, which arranges its Space
         self._spaces_ready = False
 
     @property
@@ -107,7 +108,12 @@ class Bridge:
         if isinstance(event, PanePresent):
             self._pane_present(event.pane)
         elif isinstance(event, PaneClosed):
+            self.places.pop(event.pane_id, None)
             self._pane_closed(event.pane_id)
+        elif isinstance(event, LayoutChanged):
+            self.places.update(event.places)
+            if any(p in self.tracked for p in event.places):
+                self._sync_spaces()
         elif isinstance(event, PaneResized):
             self._resize_anchor(event.pane_id, event.inner_size)
         elif isinstance(event, AnchorDied):
@@ -143,6 +149,9 @@ class Bridge:
 
     def _pane_present(self, pane):
         self.workspace_labels[pane.workspace_id or pane.workspace_label] = pane.workspace_label
+        moved = pane.place is not None and pane.place != self.places.get(pane.pane_id)
+        if moved:
+            self.places[pane.pane_id] = pane.place
         # A pane whose agent is gone (back to a shell) keeps its mirror, and the same agent
         # restarting reuses it. A different agent replaces it (hc can't rename a terminal), so
         # the phone shows the right name and app.
@@ -163,7 +172,7 @@ class Bridge:
                 self._resize_anchor(pane.pane_id, pane.inner_size)
                 self._push_status(tracked, inbox_state(pane.status))
                 where = (pane.workspace_label, pane.workspace_id, pane.cwd)
-                if where != (tracked.workspace_label, tracked.workspace_id, tracked.cwd):
+                if moved or where != (tracked.workspace_label, tracked.workspace_id, tracked.cwd):
                     # its Space must follow (e.g. a rename whose event was missed)
                     (tracked.workspace_label, tracked.workspace_id, tracked.cwd) = where
                     self._sync_spaces()
@@ -226,7 +235,7 @@ class Bridge:
 
     def _sync_spaces(self, prune=None):
         """Bring the bridge's Spaces in the herdr-app doc in line with the tracked mirrors (one
-        Space per workspace, a block per mirror). Failures are logged inside; never raises."""
+        Space per workspace, a block per mirror, arranged like the panes). Failures are logged inside; never raises."""
         by_ws = {}
         for t in self.tracked.values():
             key = t.workspace_id or t.workspace_label
@@ -236,6 +245,8 @@ class Bridge:
                 ws = by_ws[key] = DesiredSpace(
                     key, space_name(label, self.herdr.session), t.cwd or str(Path.home()))
             ws.blocks.append((t.pane_id, t.address))
+            if t.pane_id in self.places:
+                ws.places[t.pane_id] = self.places[t.pane_id]
         self.spaces.sync(list(by_ws.values()),
                          prune=self._spaces_ready if prune is None else prune)
 
