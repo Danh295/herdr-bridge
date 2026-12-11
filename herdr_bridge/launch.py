@@ -8,8 +8,10 @@ hooks are one-shot and unsupervised (ADR 0002). Extra arguments are passed on to
 
 The lock lives in the bridge process, not here: `acquire_lock` takes a non-blocking flock on
 <state>/<session>.lock for the bridge's whole life. The OS drops it on any exit (clean stop, crash,
-SIGKILL), so nothing has to release it. A bridge that finds it held retries for a bounded time (an
-old bridge may still be stopping after a live handoff replaced its server) and then gives up quietly.
+SIGKILL), so nothing has to release it. A bridge that finds it held retries for a bounded time and
+then gives up quietly, except that it waits for as long as the holder says it is stopping (e.g. after a
+live handoff replaced its server): giving up then would leave the session with no bridge. The holder
+says so with a sibling <session>.stopping file holding its pid (the lock file itself stays a bare pid).
 """
 import fcntl
 import hashlib
@@ -49,10 +51,28 @@ def log_path(session: str, base: Optional[Path] = None) -> Path:
     return (base or state_dir()) / f"{safe_session(session)}.log"
 
 
+def stopping_path(lock: Path) -> Path:
+    return lock.with_name(lock.name[:-len(".lock")] + ".stopping")
+
+
+def mark_stopping(lock: Path) -> None:
+    """Called by the bridge holding `lock` when it begins to stop."""
+    stopping_path(lock).write_text(f"{os.getpid()}\n")
+
+
+def holder_is_stopping(lock: Path) -> bool:
+    """Only meaningful while someone holds `lock`: a dead bridge's marker names another pid."""
+    try:
+        return stopping_path(lock).read_text().strip() == lock.read_text().strip() != ""
+    except OSError:
+        return False
+
+
 def acquire_lock(path: Path, wait: float = LOCK_RETRY_SECONDS, poll: float = 0.2,
                  sleep=time.sleep, clock=time.monotonic):
-    """Take the exclusive lock on `path`, retrying for up to `wait` seconds. Returns the open file
-    (keep it referenced for the process's life) or None if someone else still holds it."""
+    """Take the exclusive lock on `path`, retrying for up to `wait` seconds, not counting time the
+    holder spends stopping. Returns the open file (keep it referenced for the process's life) or
+    None if someone else still holds it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     f = open(path, "a+")
     deadline = clock() + wait
@@ -60,7 +80,9 @@ def acquire_lock(path: Path, wait: float = LOCK_RETRY_SECONDS, poll: float = 0.2
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            if clock() >= deadline:
+            if holder_is_stopping(path):
+                deadline = clock() + wait
+            elif clock() >= deadline:
                 f.close()
                 return None
             sleep(poll)
@@ -69,6 +91,10 @@ def acquire_lock(path: Path, wait: float = LOCK_RETRY_SECONDS, poll: float = 0.2
         f.truncate()
         f.write(f"{os.getpid()}\n")
         f.flush()
+        try:
+            stopping_path(path).unlink()  # the previous holder's, if any
+        except FileNotFoundError:
+            pass
         return f
 
 

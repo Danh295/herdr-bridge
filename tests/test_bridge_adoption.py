@@ -173,6 +173,13 @@ class CleanStop(unittest.TestCase):
         self.assertEqual(core.mirrors, {})
         self.assertEqual(core.anchors, {})
 
+    def test_announces_the_stop_before_removing_anything(self):
+        core = AnchorFakeCore()
+        seen = []
+        Bridge(FakeHerdr([pane()]), core, on_stopping=lambda: seen.append(list(core.mirrors))).run()
+        self.assertEqual(seen, [["t1"]])
+        self.assertEqual(core.mirrors, {})
+
     def test_a_failing_removal_does_not_stop_the_rest(self):
         core = AnchorFakeCore()
         real = core.remove_mirror

@@ -14,7 +14,7 @@ import threading
 from .bridge import Bridge
 from .core_adapter import HcConnect
 from .herdr_adapter import HerdrSocket, session_name, socket_path_from_env
-from .launch import acquire_lock, lock_path
+from .launch import acquire_lock, lock_path, mark_stopping
 
 
 def main(argv=None):
@@ -29,8 +29,9 @@ def main(argv=None):
     socket_path = a.socket or socket_path_from_env()
     log = logging.getLogger("herdr_bridge")
     # One bridge per session: hold the lock for this process's whole life (the OS drops it on any
-    # exit). Retried briefly: after a live handoff the old bridge may still be stopping.
-    lock = acquire_lock(lock_path(session_name(socket_path), workspace=a.workspace))
+    # exit). Retried: after a live handoff the old bridge may still be stopping.
+    path = lock_path(session_name(socket_path), workspace=a.workspace)
+    lock = acquire_lock(path)
     if lock is None:
         log.info("another bridge holds the lock for session %s; exiting", session_name(socket_path))
         return 0
@@ -40,7 +41,7 @@ def main(argv=None):
         "bridge starting for session %s (%s)%s", herdr.session, socket_path,
         f" limited to workspace {a.workspace}" if a.workspace else "")
     try:
-        bridge = Bridge(herdr, core)
+        bridge = Bridge(herdr, core, on_stopping=lambda: mark_stopping(path))
 
         def on_signal(signum, frame):
             # From another thread: the handler interrupts the main thread, which may be inside

@@ -39,6 +39,35 @@ done
 """
 
 
+# Like the real `herdr agent attach`, on a hangup it writes screen-restoring output and can't exit
+# until that is read (or its terminal is gone).
+LINGERING_HERDR = f"""#!{sys.executable}
+import os, signal, time
+def hangup(*_):
+    try:
+        while True:
+            os.write(1, b"x" * 65536)
+            hangup.n -= 1
+            if not hangup.n: break
+    finally:
+        os._exit(0)
+hangup.n = 16
+signal.signal(signal.SIGHUP, hangup)
+print("size=ready", flush=True)
+while True: time.sleep(60)
+"""
+
+# Ignores the hangup altogether.
+STUBBORN_HERDR = f"""#!{sys.executable}
+import signal, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+print("size=ready", flush=True)
+while True: time.sleep(60)
+"""
+
+HC_KILL_ESCALATES = 1.0  # seconds from hc's hangup to its SIGKILL
+
+
 class EscapeTrackerTest(unittest.TestCase):
     def boundary_after(self, data: bytes) -> bool:
         t = EscapeTracker()
@@ -245,6 +274,31 @@ class MirrorProgram(unittest.TestCase):
         m.pump(lambda o: b"size=" in o)
         os.kill(m.pid, signal.SIGTERM)
         self.assertIsNotNone(m.wait_exit())
+
+
+class PromptHangup(unittest.TestCase):
+    """hc ends a terminal with a hangup and SIGKILLs it a second later. A mirror that is not gone
+    by then costs every removal that second and can't clean up its control socket."""
+
+    def check(self, program):
+        d = tempfile.mkdtemp(prefix="hup")
+        self.addCleanup(shutil.rmtree, d, True)
+        herdr, ctl = os.path.join(d, "herdr"), os.path.join(d, "m.sock")
+        Path(herdr).write_text(program)
+        os.chmod(herdr, 0o755)
+        m = MirrorProcess(self, herdr=herdr, control=ctl)
+        self.assertTrue(m.pump(lambda o: b"size=ready" in o))
+        start = time.monotonic()
+        os.kill(m.pid, signal.SIGHUP)
+        self.assertIsNotNone(m.wait_exit())
+        self.assertLess(time.monotonic() - start, HC_KILL_ESCALATES * 0.8)
+        self.assertFalse(os.path.exists(ctl))
+
+    def test_when_the_attach_needs_its_output_read_to_exit(self):
+        self.check(LINGERING_HERDR)
+
+    def test_when_the_attach_ignores_the_hangup(self):
+        self.check(STUBBORN_HERDR)
 
 
 class ControlPath(unittest.TestCase):

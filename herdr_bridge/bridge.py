@@ -47,10 +47,12 @@ class TrackedPane:
 
 
 class Bridge:
-    def __init__(self, herdr: HerdrPort, core: CorePort, clock=time.monotonic):
+    def __init__(self, herdr: HerdrPort, core: CorePort, clock=time.monotonic,
+                 on_stopping=lambda: None):
         self.herdr = herdr
         self.core = core
         self.clock = clock
+        self.on_stopping = on_stopping  # called once, as the clean stop begins
         self.tracked = {}  # pane_id -> TrackedPane
         self.dismissed = {}  # pane_id -> TrackedPane of a mirror that ended unasked (ticket 06)
         self._inbox = queue.Queue()  # herdr events and core-side events, handled by run()
@@ -96,6 +98,10 @@ class Bridge:
                     break
                 self.handle(event)
         finally:
+            try:
+                self.on_stopping()
+            except Exception:
+                log.exception("could not announce the clean stop")
             self._clean_stop()
             self.core.set_anchor_died_handler(None)
             self.core.set_mirror_ended_handler(None)

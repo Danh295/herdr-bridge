@@ -129,12 +129,15 @@ def _take_messages(clients, conn, chunk):
     return lines
 
 
-def _reap(pid: int, grace: float = 2.0) -> int:
-    """Wait for the inner attach: ask it to hang up, SIGKILL it if it ignores us."""
+def _reap(pid: int, master: int, grace: float = 0.5) -> int:
+    """End the inner attach: ask it to hang up, SIGKILL it if it ignores us. Closes `master`:
+    nobody reads it any more, and the attach can't exit while output it wrote waits to be read.
+    `grace` stays well under the 1 s after which hc SIGKILLs this program."""
     try:
         os.kill(pid, signal.SIGHUP)  # no-op if it already exited (still a zombie)
     except ProcessLookupError:
         pass
+    os.close(master)
     deadline = time.time() + grace
     while True:
         done, status = os.waitpid(pid, os.WNOHANG)
@@ -234,7 +237,7 @@ def run(argv_inner, env, state, app, control=None) -> int:
                     conn.close()
     finally:
         signal.set_wakeup_fd(-1)
-        status = _reap(pid)
+        status = _reap(pid, master)
         if srv:  # only if we own it
             srv.close()
             try:

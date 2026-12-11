@@ -1,6 +1,6 @@
 id = "herdr-bridge"
 name = "Herdr Bridge"
-version = "0.1.0"
+version = "0.1.1"
 min_herdr_version = "0.7.0"
 description = "Mirror agent panes into herdr-core so the official Herdr mobile and desktop apps can see and drive them"
 platforms = ["macos", "linux"]

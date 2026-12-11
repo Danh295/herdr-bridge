@@ -62,6 +62,8 @@ Everything lives in the plugin state dir, `~/.local/state/herdr/plugins/herdr-br
 
 - `<session>.log`: what the bridge did, including why each pane was or wasn't mirrored
 - `<session>.lock`: held by the running bridge (one per session), with its pid inside
+- `<session>.stopping`: written by a bridge as it stops, so a new bridge waits for it instead of
+  giving up
 - `spaces-<session>.json`: the Space ids the bridge owns
 - `mirrors/`: one small control socket per mirror
 

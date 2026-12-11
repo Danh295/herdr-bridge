@@ -79,6 +79,55 @@ class Lock(unittest.TestCase):
         self.assertIsNotNone(launch.acquire_lock(self.path, wait=0))
 
 
+class LockOfAStoppingBridge(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp(prefix="hbl")) / "s.lock"
+        self.now = [0.0]
+
+    def acquire(self, on_tick=lambda: None):
+        def sleep(s):
+            self.now[0] += s
+            on_tick()
+        return launch.acquire_lock(self.path, wait=10, sleep=sleep, clock=lambda: self.now[0])
+
+    def test_never_gives_up_while_the_holder_is_stopping(self):
+        held = launch.acquire_lock(self.path, wait=0)
+        launch.mark_stopping(self.path)
+        self.assertIsNotNone(self.acquire(lambda: self.now[0] >= 300 and held.close()))
+        self.assertGreaterEqual(self.now[0], 300)
+
+    def test_notices_a_stop_that_begins_during_the_wait(self):
+        held = launch.acquire_lock(self.path, wait=0)
+
+        def tick():
+            if 8 <= self.now[0] < 8.3:
+                launch.mark_stopping(self.path)
+            if self.now[0] >= 60:
+                held.close()
+        self.assertIsNotNone(self.acquire(tick))
+
+    def test_a_marker_left_by_an_earlier_bridge_does_not_count(self):
+        launch.stopping_path(self.path).write_text("1\n")  # not the holder's pid
+        held = launch.acquire_lock(self.path, wait=0)
+        launch.stopping_path(self.path).write_text("1\n")
+        self.assertIsNone(self.acquire())
+        self.assertLess(self.now[0], 11)
+        held.close()
+
+    def test_the_lock_file_stays_a_bare_pid(self):  # restart instructions read it
+        held = launch.acquire_lock(self.path, wait=0)
+        launch.mark_stopping(self.path)
+        self.assertEqual(int(self.path.read_text()), os.getpid())
+        held.close()
+
+    def test_taking_the_lock_clears_the_marker(self):
+        launch.acquire_lock(self.path, wait=0).close()
+        launch.mark_stopping(self.path)
+        held = launch.acquire_lock(self.path, wait=0)
+        self.assertFalse(launch.stopping_path(self.path).exists())
+        held.close()
+
+
 class Launch(unittest.TestCase):
     def test_spawns_detached_bridge_with_session_log_and_returns_zero(self):
         base = Path(tempfile.mkdtemp(prefix="hbl"))
