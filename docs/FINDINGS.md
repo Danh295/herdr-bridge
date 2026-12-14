@@ -176,7 +176,7 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
 
 ## 2026-12-12: Spike: can a plain shell pane be mirrored? (herdr 0.9.5)
 - `herdr agent attach <pane>` on a plain shell pane fails at once with `agent_not_found` (exit 1). Targeting the pane's `terminal_id` fails the same way. CONFIRMED.
-- herdr has no other attach: no `pane attach` in the CLI, no attach method in the socket API schema (`herdr api schema --json`). CONFIRMED.
+- ~~herdr has no other attach~~ Wrong: `herdr terminal attach <terminal_id>` exists but is not listed in `herdr --help` (found via herdr issue #5408); see the next-but-one section.
 - `herdr pane report-agent` can make a shell pane an agent, and then attach works: the real plugin bridge mirrored a throwaway shell pane reported as `shell` within 4 s. CONFIRMED. But herdr drops a report whose agent has no detection manifest: `shell` and `terminal` were gone within 0.3 s (once after ~6 s, which ended the bridge's mirror and counted as a dismissal), while `claude` held for the full 25 s (`fallback_reason: default_known_agent_idle_fallback`). CONFIRMED. Reporting shells as a known agent would show the wrong agent in the TUI and app.
 - Custom manifests: herdr loads manifests from `~/.local/state/herdr/agent-detection/remote/`, and the binary contains "skipping unknown remote manifest agent". GUESS: only agents compiled into herdr are accepted, so a plugin can't add a `shell` agent. Not tested.
 - Still open: a mirror that doesn't attach. It would poll `herdr pane read --source visible --ansi` and type with `pane send-text`/`send-keys`. That would be lossy (a polled snapshot, cursor unknown) and is not tried. Or ask herdr upstream for a pane attach.
@@ -186,3 +186,23 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
 - Works (CONFIRMED): output reaches a client in 12-25 ms, a 2000-line burst in ~20 ms; client typing reaches the shell; the shell survives a client leaving.
 - Late join: a raw stream has no current screen. A size toggle (with a pause between) makes the shell redraw its prompt for a new client, but a client joining while vim was open got nothing. A real screen model (as in tmux) would fix this.
 - Blocker (CONFIRMED): herdr detects agents from the pane's foreground process. In a wrapped pane that is the wrapper (`pane process-info` shows Python), so a `claude` started inside it was not detected, while the same process in a plain pane was. Wrapping every pane would hide agents started later in it from herdr (no status, no mirror). Any wrapper has this problem, tmux included. GUESS: the wrapper could watch its inner foreground process and `pane report-agent` on its behalf, but status then depends on herdr applying its screen rules to a reported agent; untested.
+
+
+## 2026-12-14: Shell panes (design spike + phone check)
+- `herdr agent attach` refuses a pane with no agent (`agent_not_found`); `herdr terminal attach <terminal_id>` attaches to it (typing and output work) and stays attached when an agent is reported in the pane. CONFIRMED.
+- herdr allows one attached client per pane terminal: a second `terminal attach` fails with `already has an attached client; retry with --takeover`. CONFIRMED.
+- An unanchored attach sets the pane to 200x120, so shell mirrors need anchors too. CONFIRMED (`stty size` 120 200).
+- OSC 7501: a terminal can gain a status in place, but no 7501 payload clears it (empty, none, clear, end, unknown, ... all ignored). hc 0.1.23 still has no terminal rename. CONFIRMED.
+- Phone (user): a status-less mirror is listed in its Space, opens and takes typing, with no Inbox entry; gaining `blocked/claude` in place adds an Inbox entry. The Inbox list labels an entry with its Space's name (else the terminal's cwd folder); the hc name shows only once opened. CONFIRMED.
+- A printf of OSC 7501 inside the herdr pane does not reach the mirror's hc status (herdr does not pass it through). CONFIRMED.
+- Decisions: `.scratch/terminal-panes/brief.md` (local), summarised in GLOSSARY (**Shell pane**).
+
+## 2026-12-14: `herdr terminal attach` mirrors plain shell panes
+- `herdr terminal attach [--takeover] <terminal_id>` (the pane's `terminal_id` from `pane get`) attaches to any pane's live stream; it is not listed in `herdr --help`. On a throwaway plain shell pane (herdr 0.9.5), all CONFIRMED:
+  - it attaches with no agent on the pane, and output arrives in ~30 ms;
+  - typing through it reaches the shell;
+  - a client attaching while vim is open gets the full current screen (herdr redraws for it);
+  - detaching leaves the pane running at its own size (188x50);
+  - agent detection is untouched: `claude` started in that pane was detected.
+- So shell mirrors can work like agent mirrors, with no wrapper and no herdr change. This supersedes the polled-mirror and wrapper ideas above.
+- Not yet checked: whether it allows one client per terminal like `agent attach` (so `--takeover` races apply), whether the attach resizes the pane like `agent attach` does (ADR 0001), and whether a pane's `terminal_id` ever changes while the pane lives.
