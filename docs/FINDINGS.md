@@ -206,3 +206,12 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
   - agent detection is untouched: `claude` started in that pane was detected.
 - So shell mirrors can work like agent mirrors, with no wrapper and no herdr change. This supersedes the polled-mirror and wrapper ideas above.
 - Not yet checked: whether it allows one client per terminal like `agent attach` (so `--takeover` races apply), whether the attach resizes the pane like `agent attach` does (ADR 0001), and whether a pane's `terminal_id` ever changes while the pane lives.
+
+## 2026-12-14: Size follows focus; arrangements independent (ADR 0003)
+- The desktop app (Herdr.app, `herdr-core connect` child) attaches every mirror in its Spaces, so all mirrors were held at app pane sizes (e.g. 104x13 in a 121x22 TUI pane): the "lifted" panes. CONFIRMED (`hc get`, `herdr-app ls`). `hc get`'s `identity` is the terminal type fixed at start, not the last viewer.
+- hc `size` events carry no viewer identity, and an older viewer that resizes takes the size back (not only the latest attach). CONFIRMED with two `hc attach` viewers.
+- `hc attach --observe` exists (watch only, never resize), but it's the viewer's choice; the apps don't use it.
+- `lsappinfo front` / `find bundleid=dev.herdr.app` work from a detached process. CONFIRMED.
+- TUI clients show only in the process list (`herdr`, `herdr --session X`, `herdr session attach X`; they connect via `herdr-client.sock`). GUESS that this covers every way of attaching.
+- herdr `session.snapshot` layouts include `splits` (binary, `direction` right|down, `ratio`, `rect`). `pane.resize {pane_id, direction, amount}` moves that pane's edge on `direction` by |amount| of the owning split's ratio; the sign is ignored; ratios clamp at 0.1/0.9. CONFIRMED on throwaway tabs (nested too).
+- Live test `tests/live/test_focus_live.py`: TUI size held against a desktop-sized viewer, app focus follows it, a later viewer (the phone) is followed and released. CONFIRMED. Not yet checked: the real phone and the real desktop app (user).
