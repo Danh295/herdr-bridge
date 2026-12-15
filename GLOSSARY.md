@@ -17,12 +17,32 @@ The per-mirror Unix socket the bridge writes to so the mirror announces a new In
 _Avoid_: control channel, mirror socket
 
 **Viewer**:
-Anything attached to a mirror: the phone app, the desktop app, or the anchor.
+Anything attached to a mirror: the phone app, the desktop app, or (without laptop focus detection) the anchor.
 _Avoid_: client, watcher
 
 **Anchor**:
-The viewer the bridge keeps attached to a mirror to hold the pane's laptop size.
+The viewer the bridge keeps attached to a mirror to hold the pane's laptop size; used only where there is no laptop focus detection (ADR 0003).
 _Avoid_: pin, keeper
+
+**Laptop focus**:
+Which laptop screen is in front: the TUI (anything but Herdr.app frontmost) or the desktop app. The agent's size follows it.
+_Avoid_: active viewer, winner
+
+**Size policy**:
+The mirror's rule for the agent's size: the TUI pane's, the desktop app's while it is in front, or the phone's while it is viewing.
+_Avoid_: resize logic
+
+**Phone (inferred)**:
+A size change the mirror can't explain as the TUI's, a known desktop-app size or headless; hc doesn't say which viewer sized a terminal, so the phone is a guess.
+_Avoid_: mobile viewer
+
+**Grace**:
+A few seconds in which a mirror takes size changes to be the desktop app's, not the phone's: after a mirror starts, the app launches, or the bridge changes a Space.
+_Avoid_: debounce, cooldown
+
+**App proportions**:
+The split ratios of a bridge Space in the desktop app, given to the TUI's splits when a TUI opens while the app runs.
+_Avoid_: app layout (the app's structure is not copied)
 
 **Bridge**:
 The long-running process that keeps mirrors in step with TUI panes across herdr sessions.

@@ -97,6 +97,13 @@ HEADLESS = (200, 120)
 # phone, which can't open a terminal it hasn't been shown yet.
 ATTACH_GRACE = 5.0
 
+# A grace from the bridge also covers this many seconds before it arrived: the bridge notices the
+# desktop app launching only on its next poll, after the app may already have attached.
+LATE_GRACE = 4.0
+
+# How many of the desktop app's sizes are remembered (its windows and zoom levels).
+APP_SIZES = 4
+
 
 class SizePolicy:
     """Chooses the inner pty's size, which is the size the real agent pane gets.
@@ -110,7 +117,10 @@ class SizePolicy:
       - TUI in front: keep the TUI pane's size, unless the outer size changes to one that is
         neither the TUI's nor the desktop app's last known size: that is taken to be the phone,
         and followed until the outer size comes back or the laptop focus changes. Changes in the
-        first ATTACH_GRACE seconds are the desktop app's.
+        first ATTACH_GRACE seconds, and in a grace the bridge opens (the desktop app launching
+        or re-laying out a Space), are the desktop app's.
+    The desktop app's sizes are remembered as a short list, so a phone attached while the app was
+    in front, once gone, leaves the app's own size still known.
     Sizes are (cols, rows) tuples."""
 
     def __init__(self, outer, clock=time.monotonic, grace=ATTACH_GRACE):
@@ -120,32 +130,48 @@ class SizePolicy:
         self.outer = outer
         self.tui = None
         self.focus = None      # None | "tui" | "app"
-        self.app_size = None   # outer size last seen while the app was in front
+        self.app_sizes = []    # outer sizes seen from the desktop app, most recent last
         self.phone = False
+        self.phone_since = None
 
     def _known(self, size) -> bool:
-        return size in (self.tui, self.app_size, HEADLESS)
+        return size in (self.tui, HEADLESS) or size in self.app_sizes
+
+    def _app_size(self, size) -> None:
+        if size == HEADLESS:
+            return
+        if size in self.app_sizes:
+            self.app_sizes.remove(size)
+        self.app_sizes = (self.app_sizes + [size])[-APP_SIZES:]
+
+    def _set_phone(self, phone: bool) -> None:
+        if phone and not self.phone:
+            self.phone_since = self.clock()
+        self.phone = phone
 
     def on_outer(self, outer) -> None:
         if outer == self.outer:
             return
         self.outer = outer
         if self.focus == "app":
-            if outer != HEADLESS:
-                self.app_size = outer
-            self.phone = False
+            self._app_size(outer)
+            self._set_phone(False)
         elif self.focus == "tui":
             if self.grace_until is not None and self.clock() < self.grace_until:
-                if outer != HEADLESS:
-                    self.app_size = outer
-                self.phone = False
+                self._app_size(outer)
+                self._set_phone(False)
             else:
-                self.phone = not self._known(outer)
+                self._set_phone(not self._known(outer))
 
     def open_grace(self, seconds: float) -> None:
-        """Size changes in the next `seconds` are the desktop app's (it is re-laying out a Space
-        the bridge just changed), not the phone's."""
-        until = self.clock() + seconds
+        """Size changes in the next `seconds` are the desktop app's (it is launching, or
+        re-laying out a Space the bridge just changed), not the phone's; so is a "phone" seen in
+        the LATE_GRACE seconds before."""
+        now = self.clock()
+        if self.phone and self.phone_since is not None and now - self.phone_since <= LATE_GRACE:
+            self._app_size(self.outer)
+            self._set_phone(False)
+        until = now + seconds
         self.grace_until = until if self.grace_until is None else max(self.grace_until, until)
 
     def on_view(self, tui=None, focus=None) -> None:
@@ -156,14 +182,13 @@ class SizePolicy:
         if focus in ("tui", "app") and focus != self.focus:
             first = self.focus is None
             self.focus = focus
-            self.phone = False
+            self._set_phone(False)
             if focus == "app" or (first and not self._known(self.outer)):
                 # Whatever viewer sized the terminal before the bridge spoke is taken to be the
                 # desktop app (its windows stay attached), not the phone.
-                if self.outer != HEADLESS:
-                    self.app_size = self.outer
+                self._app_size(self.outer)
         if self.focus == "tui" and self.phone and self.outer == self.tui:
-            self.phone = False
+            self._set_phone(False)
 
     def target(self):
         if self.tui is None or self.focus is None:

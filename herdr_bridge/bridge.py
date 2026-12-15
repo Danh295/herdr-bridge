@@ -29,6 +29,9 @@ ANCHOR_MAX_QUICK_DEATHS = 5
 # After the bridge changes a Space while the desktop app runs, the app re-lays it out and resizes
 # its mirrors' viewers; for this long such size changes are not taken for the phone.
 RELAYOUT_GRACE = 4.0
+# Seconds after the bridge notices the desktop app launching in which its windows attaching to
+# mirrors are not taken for the phone (the mirror also forgives the few seconds before).
+APP_LAUNCH_GRACE = 8.0
 
 def inbox_state(herdr_status: str) -> str:
     """herdr working|blocked|done|idle map 1:1; anything else (unknown) shows as idle."""
@@ -205,7 +208,9 @@ class Bridge:
         self.app_open = open_
         log.info("desktop app %s", "running: Spaces keep its arrangement" if open_
                  else "quit: Spaces take the TUI's arrangement")
-        if not open_:
+        if open_:
+            self._open_grace(APP_LAUNCH_GRACE, "the app launching")
+        else:
             self._sync_spaces()  # the next launch shows the TUI's arrangement
 
     def _tui_presence(self, open_):
@@ -363,12 +368,18 @@ class Bridge:
         self.spaces.sync(list(by_ws.values()),
                          prune=self._spaces_ready if prune is None else prune,
                          keep=self.app_open)
-        if self.app_open and self.spaces.wrote and self.focus is not None:
-            for tracked in list(self.tracked.values()):
-                try:
-                    self.core.relayout_grace(tracked.address, tracked.pane_id, RELAYOUT_GRACE)
-                except Exception:
-                    log.warning("could not tell mirror %s about the app re-layout", tracked.address)
+        if self.app_open and self.spaces.wrote:
+            self._open_grace(RELAYOUT_GRACE, "the app re-layout")
+
+    def _open_grace(self, seconds, why):
+        """Tell every mirror that size changes in the next `seconds` are the desktop app's."""
+        if self.focus is None:
+            return  # mirrors follow the outer size anyway
+        for tracked in list(self.tracked.values()):
+            try:
+                self.core.relayout_grace(tracked.address, tracked.pane_id, seconds)
+            except Exception:
+                log.warning("could not tell mirror %s about %s", tracked.address, why)
 
     # ---- adoption and clean stop (ticket 07) ----
 

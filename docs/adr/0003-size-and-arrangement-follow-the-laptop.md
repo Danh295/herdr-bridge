@@ -4,12 +4,14 @@ Supersedes the size part of ADR 0001 for the desktop app. The Herdr desktop app 
 
 How:
 - The mirror program owns the agent's size (it already sat between hc and `herdr agent attach`). The bridge tells it the TUI pane size and the focus (`lsappinfo`, settled 1 s) over the control socket; `mirror.SizePolicy` decides.
-- hc doesn't say which viewer set a size, so the phone is inferred: a size change while the TUI is in front that is neither the TUI's, the app's last known, nor headless 200x120. Changes within 5 s of a new mirror are the app attaching it. GUESS that this holds for the real phone: the user checks it.
+- hc doesn't say which viewer set a size, so the phone is inferred: a size change while the TUI is in front that is neither the TUI's, one of the app's last 4 known sizes, nor headless 200x120. Changes within 5 s of a new mirror are the app attaching it; so are changes within 8 s of the bridge noticing Herdr.app launch, and a "phone" seen up to 4 s before that notice (the bridge polls for the app every 2.5 s, so the app may attach first). GUESS that this holds for the real phone: the user checks it.
 - While Herdr.app runs, the bridge keeps its Spaces' trees and only adds/removes blocks; on quit it writes the TUI's arrangement back. A TUI client attaching while the app runs gets the app's split ratios (`herdr pane resize`).
 - Mirrors carry `mirror_version=2`; older ones are replaced at adoption.
 
 Known limits (GUESS, from how hc reports sizes):
-- A Herdr.app window resize or zoom while the app is in the background, or a Space it re-lays out on its own, looks like the phone: the TUI's agents take the app's size until the focus next changes or the app's viewer reports a known size again. Space changes the bridge itself makes open a 4 s grace window, so those don't.
+- A Herdr.app window resize or zoom while the app is in the background, or a Space it re-lays out on its own, looks like the phone: the TUI's agents take the app's size until the focus next changes or the app's viewer reports a known size again. Space changes the bridge itself makes open a 4 s grace window, and the app launching an 8 s one, so those don't.
+- A phone attaching while the app is in front, or inside one of those grace windows, is taken for the app: its size becomes a known app size, so while the TUI is in front that phone gets the TUI's size rather than its own. The TUI's agents aren't affected.
+- Focus, app running and TUI open are polled (0.5 s, 2.5 s, 2.5 s): a TUI closed and reopened within one poll doesn't take the app's proportions. The app is recognised by bundle id `dev.herdr.app` and TUI clients by a `herdr` process in `ps`; if either is wrong the bridge behaves as if the app is never running, or the TUI never reopens.
 - With focus detection there are no anchors; a mirror nobody views sits at hc's 200x120, which the mirror maps to the TUI size.
 - Mirrors adopted from an older bridge are replaced, so a deploy recreates every mirror once (open phone views close).
 

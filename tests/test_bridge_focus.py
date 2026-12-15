@@ -89,6 +89,15 @@ class WithFocusDetection(unittest.TestCase):
         _, closed = self.run_bridge([FocusChanged("tui"), pane("w1:p1"), pane("w1:p2")])
         self.assertEqual(closed.graces, [])  # app not running: nobody re-lays out
 
+    def test_the_app_launching_opens_a_grace_on_every_mirror(self):
+        from herdr_bridge.ports import AppPresence
+        _, core = self.run_bridge([FocusChanged("tui"), pane("w1:p1"), pane("w1:p2"),
+                                   AppPresence(True)])
+        self.assertIn(("t1", 8.0), core.graces)
+        self.assertIn(("t2", 8.0), core.graces)
+        _, quiet = self.run_bridge([pane("w1:p1"), AppPresence(True)])
+        self.assertEqual(quiet.graces, [])  # no focus known: mirrors follow the outer size
+
     def test_an_app_already_running_at_start_keeps_its_arrangement_from_the_first_sync(self):
         watcher = StubWatcher(running=True)
         bridge, _ = self.run_bridge([pane()], watcher)

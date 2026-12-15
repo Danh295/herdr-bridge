@@ -116,5 +116,45 @@ class SizePolicyTest(unittest.TestCase):
         self.assertEqual(p.target(), TUI)
 
 
+    def test_the_desktop_app_launching_behind_the_tui_is_not_the_phone(self):
+        clock = Clock()
+        p = policy(HEADLESS, focus="tui", clock=clock)
+        p.on_outer(APP)  # the app attached before the bridge noticed it launching
+        self.assertEqual(p.target(), APP)  # briefly taken for the phone...
+        clock.now += 2.5
+        p.open_grace(8)  # ...until the bridge's launch grace arrives
+        self.assertEqual(p.target(), TUI)
+        p.on_outer((90, 30))  # its other windows attaching
+        self.assertEqual(p.target(), TUI)
+        clock.now += 30
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+        p.on_outer(APP)
+        self.assertEqual(p.target(), TUI)
+
+    def test_a_grace_does_not_forgive_a_phone_seen_long_before(self):
+        clock = Clock()
+        p = policy(APP, focus="tui", clock=clock)
+        p.on_outer(PHONE)
+        clock.now += 20
+        p.open_grace(4)
+        self.assertEqual(p.target(), PHONE)
+
+    def test_a_phone_seen_while_the_app_was_in_front_does_not_hide_the_app_size(self):
+        p = policy(APP, focus="app")
+        p.on_outer(PHONE)  # phone attached while the app was in front: can't be told apart
+        p.on_view(focus="tui")
+        self.assertEqual(p.target(), TUI)
+        p.on_outer(APP)  # phone gone: the app's size is still known, so this isn't the phone
+        self.assertEqual(p.target(), TUI)
+
+    def test_only_a_few_app_sizes_are_remembered(self):
+        p = policy(APP, focus="app")
+        for cols in range(60, 66):
+            p.on_outer((cols, 20))
+        self.assertEqual(len(p.app_sizes), 4)
+        self.assertNotIn(APP, p.app_sizes)
+
+
 if __name__ == "__main__":
     unittest.main()

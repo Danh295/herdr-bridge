@@ -14,8 +14,8 @@ findings) before working. Local, untracked notes (not in the public repo): the c
 - One **bridge** per herdr session, started detached by a herdr plugin `[[startup]]` hook, bound to
   that session's `HERDR_SOCKET_PATH`; Python 3 stdlib only (ADR 0002).
 - Per **agent pane**: one **mirror** (hc terminal running `herdr agent attach <pane>`, announcing its
-  **Inbox status** via OSC 7501) and one **anchor** (an `hc attach` viewer in a pty sized to the pane's
-  inner size, resized on herdr `layout.updated`).
+  **Inbox status** via OSC 7501). Only without laptop focus detection (not macOS) also one **anchor**
+  (an `hc attach` viewer in a pty sized to the pane's inner size, resized on herdr `layout.updated`).
 - The mirror program chooses the agent's size: the TUI pane's while anything but Herdr.app is in
   front, the desktop app's while it is, and an unexplained size (the phone) while it's there. The
   bridge tells it the TUI size and the focus over the control socket (ADR 0003, superseding the
