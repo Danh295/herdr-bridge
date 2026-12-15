@@ -9,6 +9,8 @@ agent. Elsewhere (no `lsappinfo`), the watcher never reports, and mirrors keep t
 from __future__ import annotations
 
 import logging
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -51,6 +53,48 @@ def lsappinfo_app_running(bundles=APP_BUNDLES, timeout: float = 2.0) -> Optional
     return False
 
 
+def client_session(argv) -> Optional[str]:
+    """The session a herdr TUI client process is attached to, from its argv, else None: `herdr`
+    (default session), `herdr --session NAME`, `herdr session attach NAME`. Remote clients and
+    every other subcommand (server, agent attach, pane ...) are not local TUI clients."""
+    if not argv or os.path.basename(argv[0]) != "herdr":
+        return None
+    session, rest, args = "default", [], list(argv[1:])
+    while args:
+        a = args.pop(0)
+        if a == "--session" and args:
+            session = args.pop(0)
+        elif a.startswith("--session="):
+            session = a.split("=", 1)[1]
+        elif a in ("--remote", "--machine"):
+            return None
+        else:
+            rest.append(a)
+    if not rest:
+        return session
+    if rest[:2] == ["session", "attach"] and len(rest) == 3:
+        return rest[2]
+    return None
+
+
+def tui_clients(timeout: float = 2.0) -> Optional[set]:
+    """Sessions with a local herdr TUI client attached (from the process list), or None."""
+    try:
+        out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True,
+                             timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = set()
+    for line in out.splitlines():
+        try:
+            session = client_session(shlex.split(line))
+        except ValueError:
+            continue
+        if session:
+            found.add(session)
+    return found
+
+
 def focus_of(bundle: Optional[str]) -> Optional[str]:
     if bundle is None:
         return None
@@ -63,10 +107,13 @@ class FocusWatcher:
 
     def __init__(self, front: Callable[[], Optional[str]] = lsappinfo_front_bundle,
                  interval: float = 0.5, settle: float = 1.0, clock=time.monotonic,
-                 app_running: Callable[[], Optional[bool]] = lsappinfo_app_running):
+                 app_running: Callable[[], Optional[bool]] = lsappinfo_app_running,
+                 tui_open: Optional[Callable[[], Optional[bool]]] = None):
         self.front = front
         self.app_running = app_running
         self.app_reported = None
+        self.tui_open = tui_open  # this session has a TUI client attached (None: don't watch)
+        self.tui_reported = None
         self.interval = interval
         self.settle = settle
         self.clock = clock
@@ -79,8 +126,13 @@ class FocusWatcher:
     def available() -> bool:
         return sys.platform == "darwin" and shutil.which("lsappinfo") is not None
 
-    def poll(self, handler, on_app=None) -> None:
+    def poll(self, handler, on_app=None, on_tui=None) -> None:
         """One step: read the front app and report a change that has settled."""
+        if on_tui is not None and self.tui_open is not None:
+            tui = self.tui_open()
+            if tui is not None and tui != self.tui_reported:
+                self.tui_reported = tui
+                on_tui(tui)
         if on_app is not None:
             running = self.app_running()
             if running is not None and running != self.app_reported:
@@ -96,11 +148,11 @@ class FocusWatcher:
             self.reported = focus  # the very first reading counts at once
             handler(focus)
 
-    def start(self, handler, on_app=None) -> None:
+    def start(self, handler, on_app=None, on_tui=None) -> None:
         def loop():
             while not self._stop.is_set():
                 try:
-                    self.poll(handler, on_app)
+                    self.poll(handler, on_app, on_tui)
                 except Exception:
                     log.exception("focus watcher failed a poll")
                 self._stop.wait(self.interval)

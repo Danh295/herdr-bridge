@@ -12,10 +12,11 @@ from dataclasses import dataclass
 
 from .naming import unique_mirror_name
 from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CorePort,
-                    AppPresence, FocusChanged, HerdrPort,
+                    AppPresence, FocusChanged, HerdrPort, TuiPresence,
                     ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
                     LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
-from .spaces import DesiredSpace, SpaceSync, space_name
+from .arrange import app_boxes, plan
+from .spaces import DOC, DesiredSpace, SpaceSync, block_id, space_id, space_name, tab_id
 
 log = logging.getLogger("herdr_bridge")
 
@@ -57,6 +58,7 @@ class Bridge:
         self.focus_watcher = focus_watcher
         self.focus = None
         self.app_open = False  # the desktop app is running: its Spaces keep their arrangement
+        self.tui_open = None   # a TUI client is attached (None: not known yet)
         self.clock = clock
         self.on_stopping = on_stopping  # called once, as the clean stop begins
         self.tracked = {}  # pane_id -> TrackedPane
@@ -98,7 +100,8 @@ class Bridge:
         threading.Thread(target=pump, daemon=True, name="herdr-events").start()
         if self.focus_watcher is not None:
             self.focus_watcher.start(lambda focus: inbox.put(FocusChanged(focus)),
-                                     lambda open_: inbox.put(AppPresence(open_)))
+                                     lambda open_: inbox.put(AppPresence(open_)),
+                                     lambda open_: inbox.put(TuiPresence(open_)))
         try:
             while True:
                 event = inbox.get()
@@ -145,6 +148,8 @@ class Bridge:
             self._focus_changed(event.focus)
         elif isinstance(event, AppPresence):
             self._app_presence(event.open)
+        elif isinstance(event, TuiPresence):
+            self._tui_presence(event.open)
         elif isinstance(event, WorkspaceRenamed):
             self.workspace_labels[event.workspace_id] = event.label
             self._sync_spaces()
@@ -186,6 +191,47 @@ class Bridge:
                  else "quit: Spaces take the TUI's arrangement")
         if not open_:
             self._sync_spaces()  # the next launch shows the TUI's arrangement
+
+    def _tui_presence(self, open_):
+        """A TUI opened after the app takes the app's proportions. Only a real opening counts
+        (closed -> open), not the first reading when the bridge starts."""
+        was, self.tui_open = self.tui_open, open_
+        if was is False and open_:
+            log.info("TUI opened%s", " while the desktop app runs: taking its proportions"
+                     if self.app_open else "")
+            if self.app_open:
+                self._take_app_proportions()
+
+    def _take_app_proportions(self):
+        """Give each herdr tab's splits the proportions its bridge Space has in the app. Layout
+        events this causes don't feed back: while the app runs, Spaces keep their arrangement."""
+        try:
+            value = self.core.doc_get(DOC)[1] or {}
+            layouts = self.herdr.layouts()
+        except Exception:
+            log.exception("could not read the app's or the TUI's layout")
+            return
+        spaces = {sp.get("id"): sp for sp in value.get("spaces", []) if isinstance(sp, dict)}
+        for layout in layouts:
+            pane_ids = {p["pane_id"] for p in layout.get("panes", [])}
+            mine = [t for t in self.tracked.values() if t.pane_id in pane_ids]
+            if not mine:
+                continue
+            key = mine[0].workspace_id or mine[0].workspace_label
+            space = spaces.get(space_id(self.herdr.session, key)) or {}
+            tab = next((t for t in space.get("tabs", []) if isinstance(t, dict)
+                        and t.get("id") == tab_id(self.herdr.session, key)), None)
+            if tab is None:
+                continue
+            by_block = app_boxes(tab.get("root"))
+            boxes = {t.pane_id: by_block[block_id(self.herdr.session, key, t.pane_id)]
+                     for t in mine if block_id(self.herdr.session, key, t.pane_id) in by_block}
+            for pane_id, direction, amount in plan(layout, boxes):
+                try:
+                    self.herdr.resize_pane(pane_id, direction, amount)
+                    log.info("TUI: %s edge %s by %.2f, as in the app", pane_id, direction, amount)
+                except Exception:
+                    log.exception("could not resize pane %s", pane_id)
 
     def _push_view(self, tracked, size=True):
         """Tell the mirror its TUI pane's size and/or the laptop focus. Failures are logged."""

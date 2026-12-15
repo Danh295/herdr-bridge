@@ -13,7 +13,7 @@ import threading
 
 from .bridge import Bridge
 from .core_adapter import HcConnect
-from .focus import FocusWatcher
+from .focus import FocusWatcher, tui_clients
 from .herdr_adapter import HerdrSocket, session_name, socket_path_from_env
 from .launch import acquire_lock, lock_path, mark_stopping
 
@@ -42,7 +42,11 @@ def main(argv=None):
         "bridge starting for session %s (%s)%s", herdr.session, socket_path,
         f" limited to workspace {a.workspace}" if a.workspace else "")
     try:
-        watcher = FocusWatcher() if FocusWatcher.available() else None
+        def tui_open():
+            sessions = tui_clients()
+            return None if sessions is None else herdr.session in sessions
+
+        watcher = FocusWatcher(tui_open=tui_open) if FocusWatcher.available() else None
         if watcher is None:
             log.info("no laptop focus detection here; mirrors follow their viewers' size")
         bridge = Bridge(herdr, core, on_stopping=lambda: mark_stopping(path),

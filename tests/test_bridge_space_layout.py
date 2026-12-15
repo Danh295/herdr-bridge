@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 
 from herdr_bridge.herdr_adapter import EventTranslator, panes_from_snapshot
-from herdr_bridge.ports import AppPresence, LayoutChanged, PaneClosed, PanePresent, Place
+from herdr_bridge.ports import AppPresence, TuiPresence, LayoutChanged, PaneClosed, PanePresent, Place
 from herdr_bridge.spaces import DOC, _leaves
 from tests.test_bridge_spaces import Case, pane
 
@@ -179,3 +179,40 @@ class WhileTheAppRuns(Case):
         self.assertEqual(outline(self.root()), ("row", "t3", "t1", "t2"))
         self.handle(AppPresence(False))
         self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))
+
+
+class TuiOpensAfterTheApp(Case):
+    """Rule: the TUI opened after the app takes the app's proportions (not its structure)."""
+
+    def setUp(self):
+        super().setUp()
+        self.handle(*(PanePresent(placed(*r)) for r in STACKED))  # ("row", ("column", t1, t2), t3)
+        self.herdr.tab_layouts = [{
+            "tab_id": "w1:t1", "workspace_id": "",
+            "panes": [{"pane_id": p, "rect": {"x": x, "y": y, "width": w, "height": h}}
+                      for p, x, y, w, h in STACKED],
+            "splits": [{"id": "root", "direction": "right", "ratio": 64 / 186,
+                        "rect": {"x": 0, "y": 0, "width": 186, "height": 50}},
+                       {"id": "left", "direction": "down", "ratio": 0.5,
+                        "rect": {"x": 0, "y": 0, "width": 64, "height": 50}}]}]
+        # in the app the user made the left column as wide as the right pane
+        version, value = self.core.docs[DOC]
+        root = value["spaces"][0]["tabs"][0]["root"]
+        root["children"][0]["size"] = {"weight": 1}
+        root["children"][1]["size"] = {"weight": 1}
+        self.core.docs[DOC] = (version + 1, value)
+
+    def test_opening_the_tui_while_the_app_runs_takes_its_proportions(self):
+        self.handle(TuiPresence(False), AppPresence(True), TuiPresence(True))
+        [(pane_id, direction, amount)] = self.herdr.resizes
+        self.assertIn(pane_id, ("w1:p1", "w1:p2"))  # either's right edge is the boundary
+        self.assertEqual(direction, "right")
+        self.assertAlmostEqual(amount, 0.5 - 64 / 186, places=3)
+
+    def test_nothing_happens_without_the_app_or_on_the_first_reading(self):
+        self.handle(TuiPresence(False), TuiPresence(True))  # app not running
+        self.handle(AppPresence(True))
+        bridge2 = self.bridge
+        bridge2.tui_open = None
+        self.handle(TuiPresence(True))  # bridge (re)start with the TUI already open
+        self.assertEqual(self.herdr.resizes, [])

@@ -139,6 +139,13 @@ class AppPresence:
 
 
 @dataclass(frozen=True)
+class TuiPresence:
+    """A herdr TUI client attached to this session (open=True), or the last one left. Opened
+    while the desktop app runs, the TUI takes the app's proportions."""
+    open: bool
+
+
+@dataclass(frozen=True)
 class AnchorDied:
     """A mirror's anchor viewer ended without the bridge stopping it (core side). Ticket 04."""
     address: str  # the mirror's hc address
@@ -165,6 +172,15 @@ class HerdrPort(ABC):
 
     def untrack_pane(self, pane_id: str) -> None:
         """The bridge stopped tracking this pane: stop its per-pane events. Ticket 05."""
+
+    def layouts(self) -> list:
+        """The session's tab layouts as herdr gives them (`panes` with rects, `splits` with
+        direction and ratio), limited to the port's scope."""
+        return []
+
+    def resize_pane(self, pane_id: str, direction: str, amount: float) -> None:
+        """Move a pane's edge on `direction` by `amount` of its split's ratio (herdr pane.resize)."""
+        raise NotImplementedError
 
     def pane_elsewhere(self, pane_id: str) -> bool:
         """True if the pane exists but outside this port's scope (e.g. another workspace than the

@@ -10,6 +10,8 @@ class FakeHerdr(HerdrPort):
         self._session = session
         self.tracked = set()
         self.elsewhere = set()  # pane ids existing outside the bridge's scope (ticket 07)
+        self.tab_layouts = []   # what layouts() returns
+        self.resizes = []       # (pane_id, direction, amount) of every resize_pane
         self._events = [PanePresent(e) if isinstance(e, AgentPane) else e for e in events]
 
     @property
@@ -25,6 +27,12 @@ class FakeHerdr(HerdrPort):
 
     def untrack_pane(self, pane_id):
         self.tracked.discard(pane_id)
+
+    def layouts(self):
+        return self.tab_layouts
+
+    def resize_pane(self, pane_id, direction, amount):
+        self.resizes.append((pane_id, direction, amount))
 
     def pane_elsewhere(self, pane_id):
         return pane_id in self.elsewhere

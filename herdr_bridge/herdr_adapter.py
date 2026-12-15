@@ -225,6 +225,16 @@ class HerdrSocket(HerdrPort):
         # (a transport/parse failure propagates: the bridge then leaves that mirror alone)
         return pane.get("workspace_id") != self.workspace_id
 
+    def layouts(self) -> list:
+        layouts = self.request("session.snapshot")["snapshot"].get("layouts", [])
+        if self.workspace_id:
+            layouts = [l for l in layouts if l.get("workspace_id") == self.workspace_id]
+        return layouts
+
+    def resize_pane(self, pane_id: str, direction: str, amount: float) -> None:
+        self.request("pane.resize", {"pane_id": pane_id, "direction": direction,
+                                     "amount": amount})
+
     def agent_panes(self) -> list:
         return panes_from_snapshot(self.request("session.snapshot")["snapshot"], self.workspace_id)
 
