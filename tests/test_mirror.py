@@ -106,7 +106,7 @@ class MirrorProcess:
     """The mirror program running in a pty of a given size, driven like the hc terminal would."""
 
     def __init__(self, test, cols=100, rows=30, control=None, pane="p1", state="blocked",
-                 herdr=None):
+                 herdr=None, env=None):
         self.dir = tempfile.mkdtemp(prefix="mir")
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.herdr = herdr or self._fake_herdr()
@@ -117,7 +117,7 @@ class MirrorProcess:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
-                os.execv(sys.executable, args)
+                os.execve(sys.executable, args, dict(os.environ, **(env or {})))
             finally:
                 os._exit(127)
         self.resize(cols, rows)
@@ -273,10 +273,12 @@ class MirrorProgram(unittest.TestCase):
 
     def test_an_unexplained_resize_while_the_tui_is_in_front_is_followed(self):
         path = self.sock()
-        m = MirrorProcess(self, cols=104, rows=13, control=path)
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
         m.pump(lambda o: b"size=13 104" in o)
         send_message(path, view_message((121, 22), "tui"))
         self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        time.sleep(0.5)  # past the attach grace
         m.resize(45, 60)  # the phone attaches
         self.assertTrue(m.pump(lambda o: b"size=60 45" in o))
         m.resize(104, 13)  # it leaves: back to the desktop app's viewer

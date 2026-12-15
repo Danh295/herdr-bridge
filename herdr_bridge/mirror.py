@@ -92,6 +92,11 @@ class EscapeTracker:
 # hc's size for a terminal no viewer is attached to: never a size anybody is looking at.
 HEADLESS = (200, 120)
 
+# For this long after the bridge first speaks to a new mirror, size changes are taken to be the
+# desktop app attaching it (an open app picks up a new mirror within a second or two), not the
+# phone, which can't open a terminal it hasn't been shown yet.
+ATTACH_GRACE = 5.0
+
 
 class SizePolicy:
     """Chooses the inner pty's size, which is the size the real agent pane gets.
@@ -104,10 +109,14 @@ class SizePolicy:
       - App in front: follow the outer size (the desktop app's), except hc's headless size.
       - TUI in front: keep the TUI pane's size, unless the outer size changes to one that is
         neither the TUI's nor the desktop app's last known size: that is taken to be the phone,
-        and followed until the outer size comes back or the laptop focus changes.
+        and followed until the outer size comes back or the laptop focus changes. Changes in the
+        first ATTACH_GRACE seconds are the desktop app's.
     Sizes are (cols, rows) tuples."""
 
-    def __init__(self, outer):
+    def __init__(self, outer, clock=time.monotonic, grace=ATTACH_GRACE):
+        self.clock = clock
+        self.grace = grace
+        self.grace_until = None  # set when the bridge first speaks
         self.outer = outer
         self.tui = None
         self.focus = None      # None | "tui" | "app"
@@ -126,9 +135,16 @@ class SizePolicy:
                 self.app_size = outer
             self.phone = False
         elif self.focus == "tui":
-            self.phone = not self._known(outer)
+            if self.grace_until is not None and self.clock() < self.grace_until:
+                if outer != HEADLESS:
+                    self.app_size = outer
+                self.phone = False
+            else:
+                self.phone = not self._known(outer)
 
     def on_view(self, tui=None, focus=None) -> None:
+        if self.grace_until is None:
+            self.grace_until = self.clock() + self.grace
         if tui is not None:
             self.tui = tui
         if focus in ("tui", "app") and focus != self.focus:
@@ -236,9 +252,13 @@ def run(argv_inner, env, state, app, control=None) -> int:
             os._exit(127)
 
     try:
-        policy = SizePolicy(_winsize(out_fd))
+        grace = float(os.environ.get("HERDR_BRIDGE_ATTACH_GRACE", ATTACH_GRACE))
+    except ValueError:
+        grace = ATTACH_GRACE
+    try:
+        policy = SizePolicy(_winsize(out_fd), grace=grace)
     except OSError:  # not a terminal (tests): nothing to follow
-        policy = SizePolicy(HEADLESS)
+        policy = SizePolicy(HEADLESS, grace=grace)
     applied = []
 
     def apply_size():

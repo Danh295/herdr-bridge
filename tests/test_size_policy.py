@@ -6,9 +6,20 @@ from herdr_bridge.mirror import HEADLESS, SizePolicy
 TUI, APP, PHONE = (121, 22), (104, 13), (45, 60)
 
 
-def policy(outer, tui=TUI, focus=None):
-    p = SizePolicy(outer)
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def policy(outer, tui=TUI, focus=None, clock=None):
+    """A policy whose bridge spoke long ago (past the attach grace), unless `clock` is given."""
+    clock = clock or Clock()
+    p = SizePolicy(outer, clock)
     p.on_view(tui, focus)
+    clock.now += 60
     return p
 
 
@@ -78,6 +89,19 @@ class SizePolicyTest(unittest.TestCase):
         p.on_view(tui=(80, 40))
         p.on_outer((80, 40))  # the anchor followed the pane
         self.assertEqual(p.target(), (80, 40))
+
+    def test_the_desktop_app_attaching_a_new_mirror_is_not_the_phone(self):
+        clock = Clock()
+        p = SizePolicy(HEADLESS, clock)
+        p.on_view(TUI, "tui")
+        clock.now = 1.5
+        p.on_outer(APP)  # the open desktop app picked up the new mirror
+        self.assertEqual(p.target(), TUI)
+        clock.now = 30
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+        p.on_outer(APP)
+        self.assertEqual(p.target(), TUI)
 
 
 if __name__ == "__main__":
