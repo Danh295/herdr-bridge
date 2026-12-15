@@ -160,8 +160,11 @@ class SizePolicy:
             if self.grace_until is not None and self.clock() < self.grace_until:
                 self._app_size(outer)
                 self._set_phone(False)
+            elif self._known(outer):
+                self._set_phone(False)
             else:
-                self._set_phone(not self._known(outer))
+                self._set_phone(True)
+                self.phone_since = self.clock()  # the latest unexplained size, for a late grace
 
     def open_grace(self, seconds: float) -> None:
         """Size changes in the next `seconds` are the desktop app's (it is launching, or
@@ -380,6 +383,7 @@ def run(argv_inner, env, state, app, control=None) -> int:
                             apply_size()
                         if "grace" in msg:
                             policy.open_grace(min(30.0, max(0.0, float(msg["grace"]))))
+                            apply_size()  # it may take back a size taken for the phone
                     except (ValueError, KeyError, TypeError, AttributeError):
                         pass  # ignore junk; never take the mirror down
                 if not chunk:

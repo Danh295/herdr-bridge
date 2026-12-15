@@ -297,6 +297,20 @@ class MirrorProgram(unittest.TestCase):
         m.resize(60, 15)  # the app re-lays out
         self.assertFalse(m.pump(lambda o: b"size=15 60" in o, timeout=1.5))
 
+    def test_a_late_grace_gives_the_agent_back_the_tui_size(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        time.sleep(0.5)
+        m.resize(60, 15)  # the desktop app launching, before the bridge noticed
+        self.assertTrue(m.pump(lambda o: b"size=15 60" in o))  # taken for the phone
+        mark = len(m.out)
+        send_message(path, {"grace": 8})  # the bridge noticed the launch
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o[mark:]))
+
     def test_status_still_works_alongside_view_messages(self):
         path = self.sock()
         m = MirrorProcess(self, control=path)

@@ -132,6 +132,16 @@ class SizePolicyTest(unittest.TestCase):
         p.on_outer(APP)
         self.assertEqual(p.target(), TUI)
 
+    def test_the_app_launching_while_the_phone_is_open_is_still_forgiven(self):
+        clock = Clock()
+        p = policy(APP, focus="tui", clock=clock)
+        p.on_outer(PHONE)
+        clock.now += 60
+        p.on_outer((90, 30))  # the app launched; it attached after the phone
+        clock.now += 2
+        p.open_grace(8)
+        self.assertEqual(p.target(), TUI)
+
     def test_a_grace_does_not_forgive_a_phone_seen_long_before(self):
         clock = Clock()
         p = policy(APP, focus="tui", clock=clock)
