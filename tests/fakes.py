@@ -36,6 +36,7 @@ class FakeCore(CorePort):
         self.created = []  # every spec ever created, in order
         self.anchors = {}
         self.statuses = {}
+        self.views = {}
         self.removed = []            # addresses passed to remove_mirror, in order
         self.leftovers = []          # MirrorInfo found at start that this fake didn't create
         self.leftover_sessions = {}  # address -> session, for leftovers of other sessions
@@ -63,7 +64,8 @@ class FakeCore(CorePort):
     def session_mirrors(self, session):
         """Live mirrors this fake created (for `session`), plus `self.leftovers` (MirrorInfo seeded
         by a test: finished ones, orphans, other sessions' - filter those by `leftover_sessions`)."""
-        live = [MirrorInfo(a, s.name, s.pane_id, True) for a, s in self.mirrors.items()
+        live = [MirrorInfo(a, s.name, s.pane_id, True, s.labels.get("mirror_version", ""))
+                for a, s in self.mirrors.items()
                 if s.labels.get("herdr_session") == session]
         return live + [m for m in self.leftovers
                        if self.leftover_sessions.get(m.address, session) == session]
@@ -89,6 +91,10 @@ class FakeCore(CorePort):
 
     def set_status(self, address, pane_id, state, app):
         self.statuses.setdefault(address, []).append((state, app))
+
+    # views: address -> list of (tui_size, focus) pushed
+    def set_view(self, address, pane_id, tui_size, focus):
+        self.views.setdefault(address, []).append((tui_size, focus))
 
     # ---- documents (ticket 11) ----
     def doc_get(self, name):

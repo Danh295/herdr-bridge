@@ -1,0 +1,105 @@
+"""Size follows the laptop focus: the bridge tells every mirror its TUI pane's size and which
+laptop screen is in front; leftovers from an older bridge are replaced (fake ports)."""
+import unittest
+
+from herdr_bridge.bridge import Bridge
+from herdr_bridge.focus import FocusWatcher, focus_of
+from herdr_bridge.ports import (AgentPane, FocusChanged, ListingComplete, MirrorInfo, PaneResized,
+                                Size)
+from tests.fakes import AnchorFakeCore, FakeHerdr, play
+
+
+def pane(pane_id="w1:p1", size=(88, 48)):
+    return AgentPane(pane_id, "Portfolio", "claude", "idle", Size(*size))
+
+
+def run(events, leftovers=()):
+    core = AnchorFakeCore()
+    core.leftovers = list(leftovers)
+    bridge = play(Bridge(FakeHerdr(events), core))
+    return bridge, core
+
+
+class BridgeView(unittest.TestCase):
+    def test_a_new_mirror_is_told_its_tui_size(self):
+        _, core = run([pane()])
+        self.assertEqual(core.views, {"t1": [(Size(88, 48), None)]})
+
+    def test_focus_changes_reach_every_mirror(self):
+        _, core = run([pane("w1:p1"), pane("w1:p2", (40, 20)), FocusChanged("app"),
+                       FocusChanged("app"), FocusChanged("tui")])
+        self.assertEqual(core.views["t1"][1:], [(None, "app"), (None, "tui")])
+        self.assertEqual(core.views["t2"][1:], [(None, "app"), (None, "tui")])
+
+    def test_a_mirror_made_after_a_focus_change_gets_the_focus_too(self):
+        _, core = run([FocusChanged("tui"), pane()])
+        self.assertEqual(core.views, {"t1": [(Size(88, 48), "tui")]})
+
+    def test_a_pane_resize_sends_the_new_tui_size(self):
+        _, core = run([pane(), FocusChanged("tui"), PaneResized("w1:p1", Size(60, 30))])
+        self.assertEqual(core.views["t1"][-1], (Size(60, 30), "tui"))
+        self.assertEqual(core.anchors["t1"], Size(60, 30))
+
+    def test_an_adopted_mirror_is_told_its_tui_size(self):
+        _, core = run([pane(), ListingComplete()],
+                      [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "2")])
+        self.assertEqual(core.created, [])
+        self.assertEqual(core.views, {"t9": [(Size(88, 48), None)]})
+
+    def test_a_leftover_from_an_older_bridge_is_replaced_not_adopted(self):
+        bridge, core = run([pane(), ListingComplete()],
+                           [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "")])
+        self.assertEqual(core.removed, ["t9"])
+        self.assertEqual(len(core.created), 1)
+        self.assertEqual(core.created[0].labels["mirror_version"], "2")
+        self.assertEqual(bridge.mirrors, {"w1:p1": "t1"})
+
+
+class Watcher(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.front = "com.googlecode.iterm2"
+        self.seen = []
+        self.w = FocusWatcher(front=lambda: self.front, settle=1.0, clock=lambda: self.now)
+
+    def poll(self, at, front=None):
+        self.now = at
+        if front is not None:
+            self.front = front
+        self.w.poll(self.seen.append)
+
+    def test_maps_the_desktop_app_to_app_and_anything_else_to_tui(self):
+        self.assertEqual(focus_of("dev.herdr.app"), "app")
+        self.assertEqual(focus_of("com.googlecode.iterm2"), "tui")
+        self.assertEqual(focus_of("com.google.Chrome"), "tui")
+        self.assertIsNone(focus_of(None))
+
+    def test_first_reading_is_reported_at_once(self):
+        self.poll(0)
+        self.assertEqual(self.seen, ["tui"])
+
+    def test_a_change_is_reported_once_it_has_settled(self):
+        self.poll(0)
+        self.poll(0.5, "dev.herdr.app")
+        self.poll(1.0)
+        self.assertEqual(self.seen, ["tui"])
+        self.poll(1.6)
+        self.assertEqual(self.seen, ["tui", "app"])
+        self.poll(2.0)
+        self.assertEqual(self.seen, ["tui", "app"])
+
+    def test_a_brief_switch_is_not_reported(self):
+        self.poll(0)
+        self.poll(0.5, "dev.herdr.app")
+        self.poll(1.0, "com.googlecode.iterm2")
+        self.poll(3.0)
+        self.assertEqual(self.seen, ["tui"])
+
+    def test_unknown_front_app_is_ignored(self):
+        self.front = None
+        self.poll(0)
+        self.assertEqual(self.seen, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

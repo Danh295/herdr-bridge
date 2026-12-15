@@ -7,8 +7,8 @@ import time
 import unittest
 
 from herdr_bridge.bridge import Bridge
-from herdr_bridge.ports import (AgentPane, ListingComplete, MirrorInfo, PaneClosed, PanePresent,
-                                Size, SocketClosed)
+from herdr_bridge.ports import (MIRROR_VERSION, AgentPane, ListingComplete, MirrorInfo,
+                                PaneClosed, PanePresent, Size, SocketClosed)
 from herdr_bridge.core_adapter import HcConnect, unlink_if_unowned
 from tests.fakes import AnchorFakeCore, FakeHerdr, play
 
@@ -17,8 +17,8 @@ def pane(pane_id="w1:p1", agent="claude", status="blocked", label="Portfolio", s
     return AgentPane(pane_id, label, agent, status if agent else "unknown", Size(*size))
 
 
-def leftover(address, pane_id="w1:p1", live=True, name="x.old.claude"):
-    return MirrorInfo(address, name, pane_id, live)
+def leftover(address, pane_id="w1:p1", live=True, name="x.old.claude", version=MIRROR_VERSION):
+    return MirrorInfo(address, name, pane_id, live, version)
 
 
 def start(events, leftovers=(), other_sessions=None, elsewhere=()):

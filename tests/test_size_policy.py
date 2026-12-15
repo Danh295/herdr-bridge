@@ -1,0 +1,84 @@
+"""SizePolicy: which size the mirror gives the real agent pane (size follows the laptop focus)."""
+import unittest
+
+from herdr_bridge.mirror import HEADLESS, SizePolicy
+
+TUI, APP, PHONE = (121, 22), (104, 13), (45, 60)
+
+
+def policy(outer, tui=TUI, focus=None):
+    p = SizePolicy(outer)
+    p.on_view(tui, focus)
+    return p
+
+
+class SizePolicyTest(unittest.TestCase):
+    def test_without_the_bridge_it_follows_the_outer_size_as_before(self):
+        p = SizePolicy(APP)
+        self.assertEqual(p.target(), APP)
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
+    def test_without_a_focus_it_still_follows_the_outer_size(self):
+        # e.g. no focus detection on this machine: the anchors keep today's behaviour
+        self.assertEqual(policy(APP, focus=None).target(), APP)
+
+    def test_tui_in_front_keeps_the_tui_size_against_the_desktop_app(self):
+        p = policy(APP, focus="tui")
+        self.assertEqual(p.target(), TUI)
+
+    def test_app_in_front_follows_the_desktop_app(self):
+        p = policy(APP, focus="tui")
+        p.on_view(focus="app")
+        self.assertEqual(p.target(), APP)
+        p.on_view(focus="tui")
+        self.assertEqual(p.target(), TUI)
+
+    def test_desktop_app_resizing_while_in_front_is_followed(self):
+        p = policy(APP, focus="app")
+        p.on_outer((90, 30))
+        self.assertEqual(p.target(), (90, 30))
+        p.on_view(focus="tui")
+        p.on_outer((90, 30))
+        self.assertEqual(p.target(), TUI)
+
+    def test_app_in_front_with_no_viewer_keeps_the_tui_size(self):
+        p = policy(HEADLESS, focus="app")
+        self.assertEqual(p.target(), TUI)
+
+    def test_phone_attaching_while_tui_in_front_is_followed_then_released(self):
+        p = policy(APP, focus="tui")
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+        p.on_outer(APP)  # phone gone: the desktop app's viewer is the latest again
+        self.assertEqual(p.target(), TUI)
+
+    def test_phone_released_when_the_anchor_or_nobody_is_left(self):
+        for back in (TUI, HEADLESS):
+            p = policy(TUI, focus="tui")
+            p.on_outer(PHONE)
+            self.assertEqual(p.target(), PHONE)
+            p.on_outer(back)
+            self.assertEqual(p.target(), TUI, back)
+
+    def test_coming_back_to_the_laptop_ends_phone_mode(self):
+        p = policy(APP, focus="tui")
+        p.on_outer(PHONE)
+        p.on_view(focus="app")
+        p.on_view(focus="tui")
+        self.assertEqual(p.target(), TUI)
+
+    def test_tui_resize_is_followed(self):
+        p = policy(APP, focus="tui")
+        p.on_view(tui=(80, 40))
+        self.assertEqual(p.target(), (80, 40))
+
+    def test_anchor_resize_to_the_new_tui_size_is_not_the_phone(self):
+        p = policy(TUI, focus="tui")
+        p.on_view(tui=(80, 40))
+        p.on_outer((80, 40))  # the anchor followed the pane
+        self.assertEqual(p.target(), (80, 40))
+
+
+if __name__ == "__main__":
+    unittest.main()

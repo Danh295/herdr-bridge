@@ -15,6 +15,11 @@ INBOX_STATES = ("working", "blocked", "done", "idle")
 # Label value marking a terminal as a mirror made by a bridge (`source=herdr-tui`).
 SOURCE = "herdr-tui"
 
+# Label `mirror_version` on mirrors the bridge creates. A leftover mirror from an older bridge
+# (another value, or none) runs an older mirror program, so it is replaced instead of adopted.
+# 2: the mirror chooses the agent's size from the laptop focus (control `tui_size`/`focus`).
+MIRROR_VERSION = "2"
+
 
 @dataclass(frozen=True)
 class Size:
@@ -117,6 +122,13 @@ class MirrorInfo:
     name: str
     pane_id: str  # its herdr_pane label
     live: bool    # False: finished (exited/killed but not yet removed)
+    version: str = ""  # its mirror_version label ("" if none)
+
+
+@dataclass(frozen=True)
+class FocusChanged:
+    """The laptop screen in front changed: "tui" (herdr TUI) or "app" (Herdr desktop app)."""
+    focus: str
 
 
 @dataclass(frozen=True)
@@ -213,6 +225,13 @@ class CorePort(ABC):
     # ---- Inbox status (ticket 05) ----
     def set_status(self, address: str, pane_id: str, state: str, app: str) -> None:
         """Push a new Inbox status to a running mirror (over its control channel)."""
+        raise NotImplementedError
+
+    # ---- laptop view: what the agent's size follows ----
+    def set_view(self, address: str, pane_id: str, tui_size: Optional[Size],
+                 focus: Optional[str]) -> None:
+        """Tell a running mirror the TUI pane's inner size and which laptop screen is in front
+        (either may be None: unchanged). The mirror then chooses the agent's size."""
         raise NotImplementedError
 
     # ---- documents (ticket 11: app Spaces live in the `herdr-app` doc) ----

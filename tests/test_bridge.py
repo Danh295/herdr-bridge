@@ -22,7 +22,7 @@ class AgentPanePresentAtStart(unittest.TestCase):
         [m] = core.mirrors.values()
         self.assertEqual(m.name, "personal.herdr-setup.claude")
         self.assertEqual(m.labels, {"source": "herdr-tui", "herdr_session": "personal",
-                                    "herdr_pane": "w4:p7"})
+                                    "herdr_pane": "w4:p7", "mirror_version": "2"})
         self.assertEqual(m.size, Size(88, 48))
         self.assertEqual(m.pane_id, "w4:p7")
         self.assertEqual((m.app, m.state), ("claude", "blocked"))

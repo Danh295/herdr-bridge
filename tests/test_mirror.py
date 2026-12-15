@@ -15,7 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
-from herdr_bridge.control import control_path, send_status
+from herdr_bridge.control import control_path, send_message, send_status, view_message
 from herdr_bridge.mirror import EscapeTracker, osc7501
 
 MIRROR = str(Path(__file__).resolve().parent.parent / "herdr_bridge" / "mirror.py")
@@ -259,6 +259,35 @@ class MirrorProgram(unittest.TestCase):
             s.sendall(b"not json\n[1,2]\n{\"nostate\":1}\n")
         send_status(path, "idle", "claude")
         self.assertTrue(m.pump(lambda o: osc7501("idle", "claude") in o))
+
+    def test_tui_focus_pins_the_agent_to_the_tui_size(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path)  # the desktop app's size
+        self.assertTrue(m.pump(lambda o: b"size=13 104" in o))
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        send_message(path, view_message(focus="app"))
+        self.assertTrue(m.pump(lambda o: o.endswith(b"size=13 104\r\n")))
+        send_message(path, view_message(focus="tui"))
+        self.assertTrue(m.pump(lambda o: o.endswith(b"size=22 121\r\n")))
+
+    def test_an_unexplained_resize_while_the_tui_is_in_front_is_followed(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path)
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        m.resize(45, 60)  # the phone attaches
+        self.assertTrue(m.pump(lambda o: b"size=60 45" in o))
+        m.resize(104, 13)  # it leaves: back to the desktop app's viewer
+        self.assertTrue(m.pump(lambda o: o.endswith(b"size=22 121\r\n")))
+
+    def test_status_still_works_alongside_view_messages(self):
+        path = self.sock()
+        m = MirrorProcess(self, control=path)
+        m.pump(lambda o: b"size=" in o)
+        send_message(path, {"state": "done", "app": "claude", "focus": "tui"})
+        self.assertTrue(m.pump(lambda o: osc7501("done", "claude") in o))
 
     def test_control_socket_is_removed_on_exit(self):
         path = self.sock()

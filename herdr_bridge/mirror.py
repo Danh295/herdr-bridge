@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mirror program: runs `herdr agent attach <pane>` in a pseudo-terminal it owns.
 
-Input and output pass straight through; the outer terminal's size changes are forwarded to the
-inner pty; an Inbox status (OSC 7501) is written into the output only between proxied chunks
+Input and output pass straight through; the inner pty's size (the real agent pane's) is chosen
+by SizePolicy from the outer terminal's size and what the bridge says about the laptop's TUI; an Inbox status (OSC 7501) is written into the output only between proxied chunks
 AND only when the agent's own escape sequence is complete, so it can never land inside one.
 Status updates arrive on an optional control channel (see control.py). When the inner attach
 exits, so does the mirror (the real agent is untouched).
@@ -89,13 +89,87 @@ class EscapeTracker:
                 self.utf8_left = 3
 
 
+# hc's size for a terminal no viewer is attached to: never a size anybody is looking at.
+HEADLESS = (200, 120)
+
+
+class SizePolicy:
+    """Chooses the inner pty's size, which is the size the real agent pane gets.
+
+    The outer size is the one herdr-core gives this terminal: that of its most recently attached
+    viewer still connected (the desktop app, the phone, or the bridge's anchor). The bridge adds
+    the TUI pane's size and which laptop screen is in front ("tui" or "app"). Rules:
+      - Nothing from the bridge yet (an older bridge, or no focus detection): follow the outer
+        size, as before.
+      - App in front: follow the outer size (the desktop app's), except hc's headless size.
+      - TUI in front: keep the TUI pane's size, unless the outer size changes to one that is
+        neither the TUI's nor the desktop app's last known size: that is taken to be the phone,
+        and followed until the outer size comes back or the laptop focus changes.
+    Sizes are (cols, rows) tuples."""
+
+    def __init__(self, outer):
+        self.outer = outer
+        self.tui = None
+        self.focus = None      # None | "tui" | "app"
+        self.app_size = None   # outer size last seen while the app was in front
+        self.phone = False
+
+    def _known(self, size) -> bool:
+        return size in (self.tui, self.app_size, HEADLESS)
+
+    def on_outer(self, outer) -> None:
+        if outer == self.outer:
+            return
+        self.outer = outer
+        if self.focus == "app":
+            if outer != HEADLESS:
+                self.app_size = outer
+            self.phone = False
+        elif self.focus == "tui":
+            self.phone = not self._known(outer)
+
+    def on_view(self, tui=None, focus=None) -> None:
+        if tui is not None:
+            self.tui = tui
+        if focus in ("tui", "app") and focus != self.focus:
+            first = self.focus is None
+            self.focus = focus
+            self.phone = False
+            if focus == "app" or (first and not self._known(self.outer)):
+                # Whatever viewer sized the terminal before the bridge spoke is taken to be the
+                # desktop app (its windows stay attached), not the phone.
+                if self.outer != HEADLESS:
+                    self.app_size = self.outer
+        if self.focus == "tui" and self.phone and self.outer == self.tui:
+            self.phone = False
+
+    def target(self):
+        if self.tui is None or self.focus is None:
+            return self.outer
+        if self.focus == "app":
+            return self.tui if self.outer == HEADLESS else self.outer
+        return self.outer if self.phone else self.tui
+
+
 def _write_all(fd: int, data: bytes) -> None:
     while data:
         data = data[os.write(fd, data):]
 
 
 def _winsize(fd: int):
-    return fcntl.ioctl(fd, termios.TIOCGWINSZ, struct.pack("HHHH", 0, 0, 0, 0))
+    """(cols, rows) of a terminal."""
+    rows, cols, _, _ = struct.unpack(
+        "HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, struct.pack("HHHH", 0, 0, 0, 0)))
+    return cols, rows
+
+
+def _parse_size(value):
+    """{"cols": c, "rows": r} -> (c, r), or None if it isn't a usable size."""
+    try:
+        cols, rows = int(value["cols"]), int(value["rows"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    return (cols, rows) if cols > 0 and rows > 0 else None
 
 
 def _bind_control(path: str) -> socket.socket:
@@ -161,11 +235,28 @@ def run(argv_inner, env, state, app, control=None) -> int:
         finally:
             os._exit(127)
 
-    def sync_size():
+    try:
+        policy = SizePolicy(_winsize(out_fd))
+    except OSError:  # not a terminal (tests): nothing to follow
+        policy = SizePolicy(HEADLESS)
+    applied = []
+
+    def apply_size():
+        cols, rows = policy.target()
+        if applied and applied[0] == (cols, rows):
+            return
         try:
-            fcntl.ioctl(master, termios.TIOCSWINSZ, _winsize(out_fd))
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            applied[:] = [(cols, rows)]
         except OSError:
             pass
+
+    def sync_size():
+        try:
+            policy.on_outer(_winsize(out_fd))
+        except OSError:
+            pass
+        apply_size()
 
     wake_r, wake_w = socket.socketpair()
     wake_r.setblocking(False)
@@ -227,9 +318,15 @@ def run(argv_inner, env, state, app, control=None) -> int:
                 for line in _take_messages(clients, conn, chunk):
                     try:
                         msg = json.loads(line)
-                        new_app = str(msg.get("app", app))
-                        pending = osc7501(str(msg["state"]), new_app)
-                        app = new_app
+                        if not isinstance(msg, dict):
+                            continue
+                        if "state" in msg:
+                            new_app = str(msg.get("app", app))
+                            pending = osc7501(str(msg["state"]), new_app)
+                            app = new_app
+                        if "tui_size" in msg or "focus" in msg:
+                            policy.on_view(_parse_size(msg.get("tui_size")), msg.get("focus"))
+                            apply_size()
                     except (ValueError, KeyError, TypeError, AttributeError):
                         pass  # ignore junk; never take the mirror down
                 if not chunk:

@@ -11,7 +11,8 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from .naming import unique_mirror_name
-from .ports import (INBOX_STATES, SOURCE, AgentPane, AnchorDied, CorePort, HerdrPort,
+from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CorePort,
+                    FocusChanged, HerdrPort,
                     ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
                     LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
 from .spaces import DesiredSpace, SpaceSync, space_name
@@ -48,9 +49,13 @@ class TrackedPane:
 
 class Bridge:
     def __init__(self, herdr: HerdrPort, core: CorePort, clock=time.monotonic,
-                 on_stopping=lambda: None):
+                 on_stopping=lambda: None, focus_watcher=None):
         self.herdr = herdr
         self.core = core
+        # Which laptop screen is in front ("tui"/"app"; None: unknown, mirrors keep following
+        # their viewers as before). Every mirror is told, with its TUI pane's size.
+        self.focus_watcher = focus_watcher
+        self.focus = None
         self.clock = clock
         self.on_stopping = on_stopping  # called once, as the clean stop begins
         self.tracked = {}  # pane_id -> TrackedPane
@@ -90,6 +95,8 @@ class Bridge:
 
         self._load_leftovers()
         threading.Thread(target=pump, daemon=True, name="herdr-events").start()
+        if self.focus_watcher is not None:
+            self.focus_watcher.start(lambda focus: inbox.put(FocusChanged(focus)))
         try:
             while True:
                 event = inbox.get()
@@ -98,6 +105,8 @@ class Bridge:
                     break
                 self.handle(event)
         finally:
+            if self.focus_watcher is not None:
+                self.focus_watcher.stop()
             try:
                 self.on_stopping()
             except Exception:
@@ -130,6 +139,8 @@ class Bridge:
             self._listing_complete()
         elif isinstance(event, MirrorEnded):
             self._mirror_ended(event.address)
+        elif isinstance(event, FocusChanged):
+            self._focus_changed(event.focus)
         elif isinstance(event, WorkspaceRenamed):
             self.workspace_labels[event.workspace_id] = event.label
             self._sync_spaces()
@@ -152,6 +163,26 @@ class Bridge:
             log.exception("could not set status %s on mirror %s", state, tracked.address)
             return
         tracked.state = state
+
+    # ---- laptop view: the agent's size follows the screen in front ----
+
+    def _focus_changed(self, focus):
+        if focus == self.focus:
+            return
+        log.info("laptop focus: %s", focus)
+        self.focus = focus
+        for tracked in list(self.tracked.values()):
+            self._push_view(tracked, size=False)
+
+    def _push_view(self, tracked, size=True):
+        """Tell the mirror its TUI pane's size and/or the laptop focus. Failures are logged."""
+        tui_size = tracked.size if size else None
+        if tui_size is None and self.focus is None:
+            return
+        try:
+            self.core.set_view(tracked.address, tracked.pane_id, tui_size, self.focus)
+        except Exception:
+            log.exception("could not tell mirror %s the laptop view", tracked.address)
 
     def _pane_present(self, pane):
         self.workspace_labels[pane.workspace_id or pane.workspace_label] = pane.workspace_label
@@ -194,7 +225,7 @@ class Bridge:
         spec = MirrorSpec(
             name=name,
             labels={"source": SOURCE, "herdr_session": self.herdr.session,
-                    "herdr_pane": pane.pane_id},
+                    "herdr_pane": pane.pane_id, "mirror_version": MIRROR_VERSION},
             size=pane.inner_size,
             pane_id=pane.pane_id,
             app=pane.agent,
@@ -212,6 +243,7 @@ class Bridge:
         self.tracked[pane.pane_id] = tracked
         self.herdr.track_pane(pane.pane_id)
         self._start_anchor(tracked)
+        self._push_view(tracked)
         self._sync_spaces()
         log.info("mirror %s (%s) for pane %s at %dx%d (%s)", name, address, pane.pane_id,
                  spec.size.cols, spec.size.rows, spec.state)
@@ -285,7 +317,14 @@ class Bridge:
         infos = self._leftovers.pop(pane.pane_id, None)
         if not infos:
             return False
-        keep, extras = infos[0], infos[1:]
+        current = [i for i in infos if i.version == MIRROR_VERSION]
+        for old in [i for i in infos if i.version != MIRROR_VERSION]:
+            log.info("replacing leftover mirror %s of pane %s: made by an older bridge",
+                     old.address, pane.pane_id)
+            self._remove_leftover(old)
+        if not current:
+            return False
+        keep, extras = current[0], current[1:]
         for extra in extras:
             log.info("removing duplicate leftover mirror %s of pane %s", extra.address, pane.pane_id)
             self._remove_leftover(extra)
@@ -297,6 +336,7 @@ class Bridge:
         self.herdr.track_pane(pane.pane_id)
         self._push_status(tracked, inbox_state(pane.status))
         self._start_anchor(tracked)
+        self._push_view(tracked)
         self._sync_spaces()
         log.info("adopted mirror %s (%s) for pane %s", keep.name, keep.address, pane.pane_id)
         return True
@@ -365,6 +405,7 @@ class Bridge:
         if tracked is None or tracked.size == size:
             return
         tracked.size = size  # remembered even if the resize fails, so a restart uses it
+        self._push_view(tracked)  # before the anchor moves, so the mirror can tell it's not the phone
         try:
             self.core.resize_anchor(tracked.address, size)
             log.info("anchor %s -> %dx%d", tracked.address, size.cols, size.rows)
