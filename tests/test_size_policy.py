@@ -103,6 +103,18 @@ class SizePolicyTest(unittest.TestCase):
         p.on_outer(APP)
         self.assertEqual(p.target(), TUI)
 
+    def test_a_relayout_grace_makes_app_resizes_not_the_phone(self):
+        clock = Clock()
+        p = policy(APP, focus="tui", clock=clock)
+        p.open_grace(4)
+        p.on_outer((60, 15))  # the app re-laid out the Space the bridge changed
+        self.assertEqual(p.target(), TUI)
+        clock.now += 10
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+        p.on_outer((60, 15))  # the app's new size is now known: phone gone
+        self.assertEqual(p.target(), TUI)
+
 
 if __name__ == "__main__":
     unittest.main()

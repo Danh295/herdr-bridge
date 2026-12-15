@@ -45,6 +45,7 @@ class FakeCore(CorePort):
         self.anchors = {}
         self.statuses = {}
         self.views = {}
+        self.graces = []
         self.removed = []            # addresses passed to remove_mirror, in order
         self.leftovers = []          # MirrorInfo found at start that this fake didn't create
         self.leftover_sessions = {}  # address -> session, for leftovers of other sessions
@@ -99,6 +100,9 @@ class FakeCore(CorePort):
 
     def set_status(self, address, pane_id, state, app):
         self.statuses.setdefault(address, []).append((state, app))
+
+    def relayout_grace(self, address, pane_id, seconds):
+        self.graces.append((address, seconds))
 
     # views: address -> list of (tui_size, focus) pushed
     def set_view(self, address, pane_id, tui_size, focus):

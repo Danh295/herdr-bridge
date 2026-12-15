@@ -257,6 +257,10 @@ class CorePort(ABC):
         (either may be None: unchanged). The mirror then chooses the agent's size."""
         raise NotImplementedError
 
+    def relayout_grace(self, address: str, pane_id: str, seconds: float) -> None:
+        """Tell a mirror that size changes in the next `seconds` are the desktop app re-laying
+        out a Space the bridge changed (not the phone). Default no-op."""
+
     # ---- documents (ticket 11: app Spaces live in the `herdr-app` doc) ----
     def doc_get(self, name: str):
         """Return `(version, value)` of an hc document; value None (and its version) if absent."""

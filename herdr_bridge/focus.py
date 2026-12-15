@@ -108,12 +108,15 @@ class FocusWatcher:
     def __init__(self, front: Callable[[], Optional[str]] = lsappinfo_front_bundle,
                  interval: float = 0.5, settle: float = 1.0, clock=time.monotonic,
                  app_running: Callable[[], Optional[bool]] = lsappinfo_app_running,
-                 tui_open: Optional[Callable[[], Optional[bool]]] = None):
+                 tui_open: Optional[Callable[[], Optional[bool]]] = None, slow_every: int = 5):
         self.front = front
         self.app_running = app_running
         self.app_reported = None
         self.tui_open = tui_open  # this session has a TUI client attached (None: don't watch)
         self.tui_reported = None
+        # app running / TUI clients change rarely: checked every `slow_every` polls (2.5 s)
+        self.slow_every = max(1, slow_every)
+        self._polls = 0
         self.interval = interval
         self.settle = settle
         self.clock = clock
@@ -128,12 +131,14 @@ class FocusWatcher:
 
     def poll(self, handler, on_app=None, on_tui=None) -> None:
         """One step: read the front app and report a change that has settled."""
-        if on_tui is not None and self.tui_open is not None:
+        slow = self._polls % self.slow_every == 0
+        self._polls += 1
+        if slow and on_tui is not None and self.tui_open is not None:
             tui = self.tui_open()
             if tui is not None and tui != self.tui_reported:
                 self.tui_reported = tui
                 on_tui(tui)
-        if on_app is not None:
+        if slow and on_app is not None:
             running = self.app_running()
             if running is not None and running != self.app_reported:
                 self.app_reported = running

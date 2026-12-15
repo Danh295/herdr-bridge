@@ -161,6 +161,9 @@ class HcConnect(CorePort):
                     raise
                 time.sleep(0.1)
 
+    def relayout_grace(self, address: str, pane_id: str, seconds: float) -> None:
+        send_message(control_path(self.herdr_socket, pane_id), {"grace": seconds})
+
     def doc_get(self, name: str):
         """`(version, value)` of an hc document; version 0 and value None when never written."""
         r = self.call("doc.get", {"name": name})

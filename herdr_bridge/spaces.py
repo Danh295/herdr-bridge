@@ -265,6 +265,7 @@ class SpaceSync:
         suffix = f"@{scope}" if scope else ""  # '@' never occurs in a session name here
         self.state_name = f"spaces-{session}{suffix}.json"
         self._warned_shape = False
+        self.wrote = False  # the last sync() changed the doc
 
     @property
     def state_path(self) -> Path:
@@ -290,6 +291,7 @@ class SpaceSync:
         """Read-modify-write the doc so the bridge's Spaces are `workspaces` (DesiredSpace items).
         `keep`: Spaces that exist keep the app's arrangement (only blocks are added/removed).
         Retried on a version conflict. True if the doc is as wanted; never raises."""
+        self.wrote = False
         desired = desired_spaces(self.session, workspaces)
         owned = self.owned_ids()
         if not desired and not owned:
@@ -302,6 +304,7 @@ class SpaceSync:
                 new = merge_spaces(value, desired, owned | set(desired), prune, keep)
                 if new != (value if value is not None else {}):
                     self.core.doc_set(DOC, new, version)
+                    self.wrote = True
                     log.info("spaces: wrote %s at version %s (%d bridge spaces)", DOC, version,
                              len(desired))
             except DocConflict:

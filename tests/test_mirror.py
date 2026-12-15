@@ -284,6 +284,19 @@ class MirrorProgram(unittest.TestCase):
         m.resize(104, 13)  # it leaves: back to the desktop app's viewer
         self.assertTrue(m.pump(lambda o: o.endswith(b"size=22 121\r\n")))
 
+    def test_a_grace_message_makes_the_next_resize_the_desktop_apps(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        time.sleep(0.5)
+        send_message(path, {"grace": 3})
+        time.sleep(0.2)
+        m.resize(60, 15)  # the app re-lays out
+        self.assertFalse(m.pump(lambda o: b"size=15 60" in o, timeout=1.5))
+
     def test_status_still_works_alongside_view_messages(self):
         path = self.sock()
         m = MirrorProcess(self, control=path)

@@ -142,6 +142,12 @@ class SizePolicy:
             else:
                 self.phone = not self._known(outer)
 
+    def open_grace(self, seconds: float) -> None:
+        """Size changes in the next `seconds` are the desktop app's (it is re-laying out a Space
+        the bridge just changed), not the phone's."""
+        until = self.clock() + seconds
+        self.grace_until = until if self.grace_until is None else max(self.grace_until, until)
+
     def on_view(self, tui=None, focus=None) -> None:
         if self.grace_until is None:
             self.grace_until = self.clock() + self.grace
@@ -347,6 +353,8 @@ def run(argv_inner, env, state, app, control=None) -> int:
                         if "tui_size" in msg or "focus" in msg:
                             policy.on_view(_parse_size(msg.get("tui_size")), msg.get("focus"))
                             apply_size()
+                        if "grace" in msg:
+                            policy.open_grace(min(30.0, max(0.0, float(msg["grace"]))))
                     except (ValueError, KeyError, TypeError, AttributeError):
                         pass  # ignore junk; never take the mirror down
                 if not chunk:

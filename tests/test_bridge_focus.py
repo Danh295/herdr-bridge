@@ -55,6 +55,47 @@ class BridgeView(unittest.TestCase):
         self.assertEqual(bridge.mirrors, {"w1:p1": "t1"})
 
 
+class StubWatcher:
+    def __init__(self, running=None):
+        self.running = running
+        self.app_reported = None
+
+    def app_running(self):
+        return self.running
+
+    def start(self, *handlers):
+        pass
+
+    def stop(self):
+        pass
+
+
+class WithFocusDetection(unittest.TestCase):
+    def run_bridge(self, events, watcher=None):
+        core = AnchorFakeCore()
+        bridge = play(Bridge(FakeHerdr(events), core, focus_watcher=watcher or StubWatcher()))
+        return bridge, core
+
+    def test_no_anchors_the_mirror_owns_the_size(self):
+        bridge, core = self.run_bridge([pane(), PaneResized("w1:p1", Size(60, 30))])
+        self.assertEqual(core.anchors, {})
+        self.assertEqual(core.views["t1"][-1], (Size(60, 30), None))
+
+    def test_a_space_write_while_the_app_runs_opens_the_relayout_grace(self):
+        from herdr_bridge.ports import AppPresence
+        bridge, core = self.run_bridge([FocusChanged("tui"), AppPresence(True), pane("w1:p1"),
+                                        pane("w1:p2")])
+        self.assertIn(("t1", 4.0), core.graces)  # p2's block was added: p1 is re-laid out
+        _, closed = self.run_bridge([FocusChanged("tui"), pane("w1:p1"), pane("w1:p2")])
+        self.assertEqual(closed.graces, [])  # app not running: nobody re-lays out
+
+    def test_an_app_already_running_at_start_keeps_its_arrangement_from_the_first_sync(self):
+        watcher = StubWatcher(running=True)
+        bridge, _ = self.run_bridge([pane()], watcher)
+        self.assertTrue(bridge.app_open)
+        self.assertTrue(watcher.app_reported)
+
+
 class Watcher(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -98,7 +139,8 @@ class Watcher(unittest.TestCase):
     def test_desktop_app_start_and_quit_are_reported_at_once(self):
         running = [False]
         apps = []
-        w = FocusWatcher(front=lambda: None, app_running=lambda: running[0], clock=lambda: 0)
+        w = FocusWatcher(front=lambda: None, app_running=lambda: running[0], clock=lambda: 0,
+                         slow_every=1)
         w.poll(self.seen.append, apps.append)
         running[0] = True
         w.poll(self.seen.append, apps.append)

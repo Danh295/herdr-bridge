@@ -26,6 +26,10 @@ log = logging.getLogger("herdr_bridge")
 ANCHOR_QUICK_DEATH = 10.0
 ANCHOR_MAX_QUICK_DEATHS = 5
 
+# After the bridge changes a Space while the desktop app runs, the app re-lays it out and resizes
+# its mirrors' viewers; for this long such size changes are not taken for the phone.
+RELAYOUT_GRACE = 4.0
+
 def inbox_state(herdr_status: str) -> str:
     """herdr working|blocked|done|idle map 1:1; anything else (unknown) shows as idle."""
     return herdr_status if herdr_status in INBOX_STATES else "idle"
@@ -57,6 +61,10 @@ class Bridge:
         # their viewers as before). Every mirror is told, with its TUI pane's size.
         self.focus_watcher = focus_watcher
         self.focus = None
+        # With focus detection the mirror owns the agent's size; an anchor would only take
+        # herdr-core's size back from the desktop app whenever the TUI layout changes (a viewer
+        # that resizes becomes the size owner again). Without it, anchors hold the TUI size.
+        self.use_anchors = focus_watcher is None
         self.app_open = False  # the desktop app is running: its Spaces keep their arrangement
         self.tui_open = None   # a TUI client is attached (None: not known yet)
         self.clock = clock
@@ -97,6 +105,14 @@ class Bridge:
                 inbox.put(SocketClosed())  # (events() ends with one already; a second is harmless)
 
         self._load_leftovers()
+        if self.focus_watcher is not None:
+            # Known before the startup listing syncs Spaces, so a bridge (re)start never
+            # overwrites the arrangement of an app that is already running.
+            probe = getattr(self.focus_watcher, "app_running", None)
+            running = probe() if probe else None
+            if running is not None:
+                self.app_open = running
+                self.focus_watcher.app_reported = running
         threading.Thread(target=pump, daemon=True, name="herdr-events").start()
         if self.focus_watcher is not None:
             self.focus_watcher.start(lambda focus: inbox.put(FocusChanged(focus)),
@@ -347,6 +363,12 @@ class Bridge:
         self.spaces.sync(list(by_ws.values()),
                          prune=self._spaces_ready if prune is None else prune,
                          keep=self.app_open)
+        if self.app_open and self.spaces.wrote and self.focus is not None:
+            for tracked in list(self.tracked.values()):
+                try:
+                    self.core.relayout_grace(tracked.address, tracked.pane_id, RELAYOUT_GRACE)
+                except Exception:
+                    log.warning("could not tell mirror %s about the app re-layout", tracked.address)
 
     # ---- adoption and clean stop (ticket 07) ----
 
@@ -449,6 +471,8 @@ class Bridge:
     # ---- anchors (ticket 04) ----
 
     def _start_anchor(self, tracked):
+        if not self.use_anchors:
+            return True
         tracked.anchor_started = self.clock()
         try:
             self.core.start_anchor(tracked.address, tracked.size)
@@ -466,6 +490,8 @@ class Bridge:
             return
         tracked.size = size  # remembered even if the resize fails, so a restart uses it
         self._push_view(tracked)  # before the anchor moves, so the mirror can tell it's not the phone
+        if not self.use_anchors:
+            return
         try:
             self.core.resize_anchor(tracked.address, size)
             log.info("anchor %s -> %dx%d", tracked.address, size.cols, size.rows)
