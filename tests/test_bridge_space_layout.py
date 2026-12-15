@@ -3,7 +3,8 @@ import unittest
 from dataclasses import replace
 
 from herdr_bridge.herdr_adapter import EventTranslator, panes_from_snapshot
-from herdr_bridge.ports import LayoutChanged, PaneClosed, PanePresent, Place
+from herdr_bridge.ports import AppPresence, LayoutChanged, PaneClosed, PanePresent, Place
+from herdr_bridge.spaces import DOC, _leaves
 from tests.test_bridge_spaces import Case, pane
 
 
@@ -133,3 +134,48 @@ class FromHerdr(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhileTheAppRuns(Case):
+    """Rules: both open -> independent arrangements; the app opened later shows the TUI's; the
+    app quitting writes the TUI's back for its next launch."""
+
+    def root(self):
+        return self.spaces()["Portfolio"]["tabs"][0]["root"]
+
+    def set_app_root(self, root):
+        version, value = self.core.docs[DOC]
+        value["spaces"][0]["tabs"][0]["root"] = root
+        self.core.docs[DOC] = (version + 1, value)
+
+    def test_tui_changes_do_not_rewrite_the_apps_arrangement_while_it_runs(self):
+        self.handle(*(PanePresent(placed(*r)) for r in STACKED))  # app closed: TUI arrangement
+        self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))
+        self.handle(AppPresence(True))
+        app_root = {"type": "row", "id": self.root()["id"], "children": [  # user rearranges
+            {"type": "block", "id": b["id"], "content": b["content"]}
+            for b in self.root()["children"][0]["children"] + [self.root()["children"][1]]]}
+        self.set_app_root(app_root)
+        self.handle(LayoutChanged({"w1:p3": Place("w1:t1", 0, 0, 186, 10)}))  # TUI moves panes
+        self.assertEqual(outline(self.root()), ("row", "t1", "t2", "t3"))
+        self.handle(PanePresent(placed("w1:p4", 0, 10, 186, 40)))  # a new agent still shows
+        self.assertEqual(outline(self.root()), ("row", "t1", "t2", "t3", "t4"))
+        self.handle(PaneClosed("w1:p2"))
+        self.assertEqual(outline(self.root()), ("row", "t1", "t3", "t4"))
+
+    def flat_app_root(self, *terminals):
+        ids = {b["content"]["terminal"]: bid for bid, b in _leaves(self.root()).items()}
+        return {"type": "row", "id": self.root()["id"], "children": [
+            {"type": "block", "id": ids[t], "content": {"terminal": t}} for t in terminals]}
+
+    def test_agents_appearing_while_the_app_runs_are_added_in_a_row(self):
+        self.handle(AppPresence(True), *(PanePresent(placed(*r)) for r in STACKED))
+        self.assertEqual(outline(self.root()), ("row", "t1", "t2", "t3"))
+
+    def test_the_app_quitting_writes_the_tuis_arrangement_back(self):
+        self.handle(*(PanePresent(placed(*r)) for r in STACKED), AppPresence(True))
+        self.set_app_root(self.flat_app_root("t3", "t1", "t2"))
+        self.handle(LayoutChanged({"w1:p3": Place("w1:t1", 64, 0, 122, 50)}))
+        self.assertEqual(outline(self.root()), ("row", "t3", "t1", "t2"))
+        self.handle(AppPresence(False))
+        self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))

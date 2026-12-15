@@ -142,13 +142,78 @@ def desired_spaces(session: str, workspaces) -> dict:
     return out
 
 
-def merge_spaces(value, desired: dict, owned: set, prune: bool = True):
+def _leaves(node, out=None) -> dict:
+    """block id -> block node, for every block in a tree."""
+    out = {} if out is None else out
+    if isinstance(node, dict):
+        if node.get("type") == "block" and "id" in node:
+            out[node["id"]] = node
+        for child in node.get("children", []) or []:
+            _leaves(child, out)
+    return out
+
+
+def _prune_tree(node, wanted: dict):
+    """`node` with terminal blocks not in `wanted` (block id -> wanted block) removed, the rest
+    pointed at their wanted content, and splits left with one child replaced by that child (it
+    takes the split's size). Blocks without a terminal (the user's own mods) are kept. None if
+    nothing is left."""
+    if not isinstance(node, dict):
+        return node
+    if node.get("type") == "block":
+        content = node.get("content")
+        is_terminal = isinstance(content, dict) and "terminal" in content
+        if node.get("id") in wanted:
+            return dict(node, content=wanted[node["id"]]["content"])
+        return None if is_terminal else node
+    if "children" not in node:
+        return node
+    children = [c for c in (_prune_tree(c, wanted) for c in node.get("children") or [])
+                if c is not None]
+    if not children:
+        return None
+    if len(children) == 1:
+        only = dict(children[0])
+        if "size" in node:
+            only["size"] = node["size"]
+        else:
+            only.pop("size", None)
+        return only
+    return dict(node, children=children)
+
+
+def keep_arrangement(existing_root, wanted_root) -> dict:
+    """The Space tab tree as the app has it, brought up to date with `wanted_root`'s blocks:
+    blocks of mirrors that are gone are removed, kept mirrors keep their place (with their
+    current address), and new mirrors are added at the end of the root. Used while the desktop
+    app is open, so the app's own arrangement is never overwritten by the TUI's."""
+    wanted = _leaves(wanted_root)
+    if not isinstance(existing_root, dict):
+        return wanted_root
+    root = _prune_tree(existing_root, wanted)
+    if root is None:
+        return wanted_root
+    have = _leaves(root)
+    new = [dict(b) for bid, b in wanted.items() if bid not in have]
+    for b in new:
+        b.pop("size", None)
+    if root.get("type") == "block":  # one block left as root: wrap it to append beside it
+        root = {"type": "row", "children": [root]}
+    if new:
+        root = dict(root, children=list(root.get("children", [])) + new)
+    root["id"] = existing_root.get("id", wanted_root.get("id"))
+    root.pop("size", None)
+    return root
+
+
+def merge_spaces(value, desired: dict, owned: set, prune: bool = True, keep: bool = False):
     """The document value with the bridge's Spaces brought to `desired` (space id -> Space dict).
 
     Only Spaces whose id is in `owned` or `desired` are touched: an owned Space still desired is
     updated in place (name, folder and its own tab; unknown keys and extra tabs it gained are
-    kept), one no longer desired is removed (only if `prune`), a new one is appended. `value` is
-    not modified; everything not touched is returned exactly as read."""
+    kept), one no longer desired is removed (only if `prune`), a new one is appended. With
+    `keep`, an existing Space keeps its own arrangement (see keep_arrangement). `value` is not
+    modified; everything not touched is returned exactly as read."""
     if value is None:
         value = {}
     if not isinstance(value, dict) or not isinstance(value.get("spaces", []), list):
@@ -162,7 +227,7 @@ def merge_spaces(value, desired: dict, owned: set, prune: bool = True):
         if sid not in ours:
             out.append(sp)
         elif sid in desired:
-            out.append(_update(sp, desired[sid]))
+            out.append(_update(sp, desired[sid], keep))
             placed.add(sid)
         elif not prune:
             out.append(sp)
@@ -172,13 +237,18 @@ def merge_spaces(value, desired: dict, owned: set, prune: bool = True):
     return result
 
 
-def _update(existing: dict, wanted: dict) -> dict:
+def _update(existing: dict, wanted: dict, keep: bool = False) -> dict:
     updated = dict(existing)
     updated["name"] = wanted["name"]
     # The folder is set when the Space is created and kept after (it would otherwise flip with
     # pane order, and the user may have changed it in the app).
     updated.setdefault("folder", wanted["folder"])
     mine = wanted["tabs"][0]
+    if keep:
+        old = next((t for t in existing.get("tabs", [])
+                    if isinstance(t, dict) and t.get("id") == mine["id"]), None)
+        if old is not None:
+            mine = dict(old, root=keep_arrangement(old.get("root"), mine["root"]))
     updated["tabs"] = [mine] + [t for t in existing.get("tabs", [])
                                 if isinstance(t, dict) and t.get("id") != mine["id"]]
     return updated
@@ -216,8 +286,9 @@ class SpaceSync:
         except OSError:
             log.exception("could not write %s", path)
 
-    def sync(self, workspaces, prune: bool = True) -> bool:
+    def sync(self, workspaces, prune: bool = True, keep: bool = False) -> bool:
         """Read-modify-write the doc so the bridge's Spaces are `workspaces` (DesiredSpace items).
+        `keep`: Spaces that exist keep the app's arrangement (only blocks are added/removed).
         Retried on a version conflict. True if the doc is as wanted; never raises."""
         desired = desired_spaces(self.session, workspaces)
         owned = self.owned_ids()
@@ -228,7 +299,7 @@ class SpaceSync:
         for attempt in range(MAX_TRIES):
             try:
                 version, value = self.core.doc_get(DOC)
-                new = merge_spaces(value, desired, owned | set(desired), prune)
+                new = merge_spaces(value, desired, owned | set(desired), prune, keep)
                 if new != (value if value is not None else {}):
                     self.core.doc_set(DOC, new, version)
                     log.info("spaces: wrote %s at version %s (%d bridge spaces)", DOC, version,

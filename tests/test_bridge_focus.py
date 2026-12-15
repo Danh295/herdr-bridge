@@ -95,6 +95,20 @@ class Watcher(unittest.TestCase):
         self.poll(3.0)
         self.assertEqual(self.seen, ["tui"])
 
+    def test_desktop_app_start_and_quit_are_reported_at_once(self):
+        running = [False]
+        apps = []
+        w = FocusWatcher(front=lambda: None, app_running=lambda: running[0], clock=lambda: 0)
+        w.poll(self.seen.append, apps.append)
+        running[0] = True
+        w.poll(self.seen.append, apps.append)
+        w.poll(self.seen.append, apps.append)
+        running[0] = None  # can't tell: nothing reported
+        w.poll(self.seen.append, apps.append)
+        running[0] = False
+        w.poll(self.seen.append, apps.append)
+        self.assertEqual(apps, [False, True, False])
+
     def test_unknown_front_app_is_ignored(self):
         self.front = None
         self.poll(0)

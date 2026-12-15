@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from .naming import unique_mirror_name
 from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CorePort,
-                    FocusChanged, HerdrPort,
+                    AppPresence, FocusChanged, HerdrPort,
                     ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
                     LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
 from .spaces import DesiredSpace, SpaceSync, space_name
@@ -56,6 +56,7 @@ class Bridge:
         # their viewers as before). Every mirror is told, with its TUI pane's size.
         self.focus_watcher = focus_watcher
         self.focus = None
+        self.app_open = False  # the desktop app is running: its Spaces keep their arrangement
         self.clock = clock
         self.on_stopping = on_stopping  # called once, as the clean stop begins
         self.tracked = {}  # pane_id -> TrackedPane
@@ -96,7 +97,8 @@ class Bridge:
         self._load_leftovers()
         threading.Thread(target=pump, daemon=True, name="herdr-events").start()
         if self.focus_watcher is not None:
-            self.focus_watcher.start(lambda focus: inbox.put(FocusChanged(focus)))
+            self.focus_watcher.start(lambda focus: inbox.put(FocusChanged(focus)),
+                                     lambda open_: inbox.put(AppPresence(open_)))
         try:
             while True:
                 event = inbox.get()
@@ -141,6 +143,8 @@ class Bridge:
             self._mirror_ended(event.address)
         elif isinstance(event, FocusChanged):
             self._focus_changed(event.focus)
+        elif isinstance(event, AppPresence):
+            self._app_presence(event.open)
         elif isinstance(event, WorkspaceRenamed):
             self.workspace_labels[event.workspace_id] = event.label
             self._sync_spaces()
@@ -173,6 +177,15 @@ class Bridge:
         self.focus = focus
         for tracked in list(self.tracked.values()):
             self._push_view(tracked, size=False)
+
+    def _app_presence(self, open_):
+        if open_ == self.app_open:
+            return
+        self.app_open = open_
+        log.info("desktop app %s", "running: Spaces keep its arrangement" if open_
+                 else "quit: Spaces take the TUI's arrangement")
+        if not open_:
+            self._sync_spaces()  # the next launch shows the TUI's arrangement
 
     def _push_view(self, tracked, size=True):
         """Tell the mirror its TUI pane's size and/or the laptop focus. Failures are logged."""
@@ -286,7 +299,8 @@ class Bridge:
             if t.pane_id in self.places:
                 ws.places[t.pane_id] = self.places[t.pane_id]
         self.spaces.sync(list(by_ws.values()),
-                         prune=self._spaces_ready if prune is None else prune)
+                         prune=self._spaces_ready if prune is None else prune,
+                         keep=self.app_open)
 
     # ---- adoption and clean stop (ticket 07) ----
 

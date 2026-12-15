@@ -132,6 +132,13 @@ class FocusChanged:
 
 
 @dataclass(frozen=True)
+class AppPresence:
+    """The Herdr desktop app started (open=True) or quit. While it runs, the bridge leaves the
+    arrangement of its Spaces to the app; once it quits, the TUI's is written back."""
+    open: bool
+
+
+@dataclass(frozen=True)
 class AnchorDied:
     """A mirror's anchor viewer ended without the bridge stopping it (core side). Ticket 04."""
     address: str  # the mirror's hc address

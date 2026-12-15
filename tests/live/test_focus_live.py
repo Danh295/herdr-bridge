@@ -23,7 +23,7 @@ class ManualFocus:
     def __init__(self):
         self.handler = None
 
-    def start(self, handler):
+    def start(self, handler, on_app=None):
         self.handler = handler
 
     def stop(self):
