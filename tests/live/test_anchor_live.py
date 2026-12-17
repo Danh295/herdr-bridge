@@ -43,7 +43,8 @@ class LiveCase(unittest.TestCase):
     def make_mirror(self) -> str:
         labels = {"source": "herdr-tui", "herdr_session": "test", "herdr_pane": self.ws.pane_id}
         addr = self.core.create_mirror(MirrorSpec(
-            f"test-{short_id()}", labels, self.inner_size(), self.ws.pane_id, "claude", "blocked"))
+            f"test-{short_id()}", labels, self.inner_size(), self.ws.pane_id, "claude", "blocked",
+            self.ws.terminal_id))
         remove_terminal_later(self, self.core, addr)
         return addr
 

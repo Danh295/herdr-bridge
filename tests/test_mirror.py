@@ -1,5 +1,5 @@
 """Mirror program tests: the escape tracker, and the whole program run in a local pty with a fake
-`herdr` executable standing in for `herdr agent attach` (no real herdr needed)."""
+`herdr` executable standing in for `herdr terminal attach` (no real herdr needed)."""
 import fcntl
 import os
 import pty
@@ -20,7 +20,7 @@ from herdr_bridge.mirror import EscapeTracker, osc7501
 
 MIRROR = str(Path(__file__).resolve().parent.parent / "herdr_bridge" / "mirror.py")
 
-# Stands in for `herdr agent attach <pane>`: reports its size at start and on every resize,
+# Stands in for `herdr terminal attach <id>`: reports its size at start and on every resize,
 # echoes input lines, and (on request) writes an escape sequence in two halves with a pause.
 FAKE_HERDR = r"""#!/bin/bash
 echo "args=$*"
@@ -39,7 +39,7 @@ done
 """
 
 
-# Like the real `herdr agent attach`, on a hangup it writes screen-restoring output and can't exit
+# Like the real `herdr terminal attach`, on a hangup it writes screen-restoring output and can't exit
 # until that is read (or its terminal is gone).
 LINGERING_HERDR = f"""#!{sys.executable}
 import os, signal, time
@@ -105,13 +105,13 @@ class EscapeTrackerTest(unittest.TestCase):
 class MirrorProcess:
     """The mirror program running in a pty of a given size, driven like the hc terminal would."""
 
-    def __init__(self, test, cols=100, rows=30, control=None, pane="p1", state="blocked",
+    def __init__(self, test, cols=100, rows=30, control=None, terminal="t1", state="blocked",
                  herdr=None, env=None):
         self.dir = tempfile.mkdtemp(prefix="mir")
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.herdr = herdr or self._fake_herdr()
         args = [sys.executable, MIRROR, "--herdr", self.herdr, "--socket", "/sock/for/test",
-                "--pane", pane, "--app", "claude", "--state", state]
+                "--terminal", terminal, "--app", "claude", "--state", state]
         if control:
             args += ["--control", control]
         self.pid, self.fd = pty.fork()
@@ -188,7 +188,7 @@ class MirrorProgram(unittest.TestCase):
         m = MirrorProcess(self)
         self.assertTrue(m.pump(lambda o: b"size=" in o))
         self.assertTrue(m.out.startswith(osc7501("blocked", "claude")))
-        self.assertIn(b"args=agent attach p1", m.out)
+        self.assertIn(b"args=terminal attach t1", m.out)
         self.assertIn(b"sock=/sock/for/test", m.out)
 
     def test_inner_pty_starts_at_the_outer_size_and_follows_resizes(self):

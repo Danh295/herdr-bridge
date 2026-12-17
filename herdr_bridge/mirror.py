@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mirror program: runs `herdr agent attach <pane>` in a pseudo-terminal it owns.
+"""Mirror program: runs `herdr terminal attach <terminal_id>` in a pseudo-terminal it owns.
 
 Input and output pass straight through; the inner pty's size (the real agent pane's) is chosen
 by SizePolicy from the outer terminal's size and what the bridge says about the laptop's TUI; an Inbox status (OSC 7501) is written into the output only between proxied chunks
@@ -8,7 +8,7 @@ Status updates arrive on an optional control channel (see control.py). When the 
 exits, so does the mirror (the real agent is untouched).
 
 Self-contained (stdlib, no package imports): herdr-core runs it by absolute path.
-usage: mirror.py --herdr BIN --socket PATH --pane ID --app NAME --state STATE [--control PATH]
+usage: mirror.py --herdr BIN --socket PATH --terminal ID --app NAME --state STATE [--control PATH]
 """
 import argparse
 import fcntl
@@ -455,13 +455,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--herdr", required=True)
     ap.add_argument("--socket", required=True)
-    ap.add_argument("--pane", required=True)
+    ap.add_argument("--terminal", required=True, help="the pane's herdr terminal id")
     ap.add_argument("--app", required=True)
     ap.add_argument("--state", required=True)
     ap.add_argument("--control", default=None, help="Unix socket path for status updates")
     a = ap.parse_args(argv)
     env = dict(os.environ, HERDR_SOCKET_PATH=a.socket)
-    code = run([a.herdr, "agent", "attach", a.pane], env, a.state, a.app, a.control)
+    code = run([a.herdr, "terminal", "attach", a.terminal], env, a.state, a.app, a.control)
     sys.exit(code if code >= 0 else 128 - code)
 
 

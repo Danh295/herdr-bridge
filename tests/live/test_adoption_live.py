@@ -44,7 +44,8 @@ class AdoptionCase(unittest.TestCase):
         pane = next(p for p in HerdrSocket(self.socket, workspace_id=ws.workspace_id).agent_panes()
                     if p.pane_id == ws.pane_id)
         addr = self.core.create_mirror(MirrorSpec(
-            name or f"test-{short_id()}", labels, pane.inner_size, ws.pane_id, "claude", "idle"))
+            name or f"test-{short_id()}", labels, pane.inner_size, ws.pane_id, "claude", "idle",
+            ws.terminal_id))
         remove_terminal_later(self, self.core, addr)
         return addr
 

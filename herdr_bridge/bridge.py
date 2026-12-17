@@ -308,6 +308,7 @@ class Bridge:
             pane_id=pane.pane_id,
             app=pane.agent,
             state=inbox_state(pane.status),
+            terminal_id=pane.terminal_id,
         )
         try:
             address = self.core.create_mirror(spec)

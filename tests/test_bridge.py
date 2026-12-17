@@ -5,8 +5,9 @@ from herdr_bridge.ports import AgentPane, PaneClosed, Size
 from tests.fakes import FakeCore, FakeHerdr, play
 
 
-def pane(pane_id="w1:p1", label="Portfolio", agent="claude", status="blocked", size=(177, 50)):
-    return AgentPane(pane_id, label, agent, status, Size(*size))
+def pane(pane_id="w1:p1", label="Portfolio", agent="claude", status="blocked", size=(177, 50),
+         terminal_id=""):
+    return AgentPane(pane_id, label, agent, status, Size(*size), terminal_id=terminal_id)
 
 
 def run(events, session="personal"):
@@ -17,7 +18,7 @@ def run(events, session="personal"):
 
 class AgentPanePresentAtStart(unittest.TestCase):
     def test_gets_one_mirror_named_labelled_sized_and_announcing_status(self):
-        core = run([pane("w4:p7", "herdr setup", "claude", "blocked", (88, 48))])
+        core = run([pane("w4:p7", "herdr setup", "claude", "blocked", (88, 48), "t-77")])
 
         [m] = core.mirrors.values()
         self.assertEqual(m.name, "personal.herdr-setup.claude")
@@ -26,6 +27,7 @@ class AgentPanePresentAtStart(unittest.TestCase):
         self.assertEqual(m.size, Size(88, 48))
         self.assertEqual(m.pane_id, "w4:p7")
         self.assertEqual((m.app, m.state), ("claude", "blocked"))
+        self.assertEqual(m.terminal_id, "t-77")  # the mirror attaches to the pane's terminal
 
     def test_non_agent_panes_get_no_mirror(self):
         core = run([pane("w7:p1", agent=None, status="unknown"), pane("w7:p2", agent="agy")])

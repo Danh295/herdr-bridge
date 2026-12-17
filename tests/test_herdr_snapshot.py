@@ -11,7 +11,7 @@ SNAPSHOT = {
     "workspaces": [{"workspace_id": "w1", "label": "Portfolio"},
                    {"workspace_id": "w9", "label": "arch-pass"}],
     "panes": [
-        {"pane_id": "w1:p1", "workspace_id": "w1", "agent": "claude", "agent_status": "done",
+        {"pane_id": "w1:p1", "workspace_id": "w1", "agent": "claude", "agent_status": "done", "terminal_id": "t-11",
          "label": "pane label is not the workspace label"},
         {"pane_id": "w1:p4", "workspace_id": "w1", "agent": None, "agent_status": "unknown"},
         {"pane_id": "w9:p1", "workspace_id": "w9", "agent": "codex", "agent_status": "working"},
@@ -36,6 +36,12 @@ class SnapshotToPanes(unittest.TestCase):
         # split tab: rect minus a border each side (spike: 88x50 -> 86x48); alone: rect as-is
         self.assertEqual(panes["w1:p1"].inner_size, Size(86, 48))
         self.assertEqual(panes["w9:p1"].inner_size, Size(177, 50))
+
+    def test_panes_carry_their_terminal_id(self):
+        panes = {p.pane_id: p for p in panes_from_snapshot(SNAPSHOT)}
+
+        self.assertEqual(panes["w1:p1"].terminal_id, "t-11")
+        self.assertEqual(panes["w1:p4"].terminal_id, "")  # a snapshot pane without one
 
     def test_workspace_filter_keeps_only_that_workspace(self):
         self.assertEqual([p.pane_id for p in panes_from_snapshot(SNAPSHOT, "w9")], ["w9:p1"])

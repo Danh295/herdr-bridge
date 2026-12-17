@@ -92,6 +92,7 @@ class ThrowawayWorkspace:
         self.herdr("pane", "report-agent", "--source", "herdr-bridge-test", "--agent", agent,
                    "--state", status, self.pane_id)
         self.agent = agent
+        self.terminal_id = self.herdr("pane", "get", self.pane_id)["pane"]["terminal_id"]
 
     def read(self) -> str:
         r = self.herdr("pane", "read", self.pane_id)

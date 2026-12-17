@@ -26,7 +26,8 @@ class MirrorProgramLive(unittest.TestCase):
         self.ctl = control_path(self.ws.herdr.socket_path, self.ws.pane_id)
         labels = {"source": "herdr-tui", "herdr_session": "test", "herdr_pane": self.ws.pane_id}
         self.addr = self.core.create_mirror(MirrorSpec(
-            f"test-{short_id()}", labels, Size(81, 23), self.ws.pane_id, "claude", "blocked"))
+            f"test-{short_id()}", labels, Size(81, 23), self.ws.pane_id, "claude", "blocked",
+            self.ws.terminal_id))
         remove_terminal_later(self, self.core, self.addr)
         self.assertTrue(wait_until(lambda: self.core.get(self.addr).get("status")), "no status")
 
@@ -62,9 +63,18 @@ class MirrorProgramLive(unittest.TestCase):
         viewer.send_text("hello-from-mirror\r")
         self.assertIn("got: hello-from-mirror", self.ws.wait_output("got: hello-from-mirror", 10))
 
+    def test_mirror_keeps_streaming_the_shell_when_the_agent_exits(self):
+        viewer = SizedViewer(self, self.addr, 91, 31)
+        wait_until(lambda: self.ws.reported_size() == (91, 31), 12)
+        viewer.send_text("\x03")  # ctrl-c ends the fake agent; the pane's shell stays
+        viewer.send_text("echo shell-$((20+22))\r")
+        self.assertIn("shell-42", self.ws.wait_output("shell-42", 10))
+        self.assertTrue(wait_until(lambda: "shell-42" in self.hc("read", self.addr), 12))
+        self.assertEqual(self.core.get(self.addr)["state"], "live")
+
     def test_mirror_exits_when_the_inner_attach_exits(self):
         self.assertEqual(self.core.get(self.addr)["state"], "live")
-        self.ws.close()  # the throwaway pane goes away, so `herdr agent attach` exits
+        self.ws.close()  # the throwaway pane goes away, so `herdr terminal attach` exits
         self.assertTrue(wait_until(lambda: self.core.get(self.addr)["state"] != "live", 12))
 
 

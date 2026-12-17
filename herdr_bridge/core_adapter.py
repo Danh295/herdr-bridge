@@ -116,7 +116,7 @@ class HcConnect(CorePort):
 
     def create_mirror(self, spec: MirrorSpec) -> str:
         argv = [sys.executable, MIRROR_PROGRAM, "--herdr", self.herdr,
-                "--socket", self.herdr_socket, "--pane", spec.pane_id,
+                "--socket", self.herdr_socket, "--terminal", spec.terminal_id,
                 "--app", spec.app, "--state", spec.state,
                 "--control", control_path(self.herdr_socket, spec.pane_id)]
         result = self.call("terminal.run", {

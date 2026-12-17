@@ -92,6 +92,7 @@ def panes_from_snapshot(snapshot, workspace_id: Optional[str] = None) -> list:
             inner_size=sizes[p["pane_id"]],
             workspace_id=p.get("workspace_id", ""),
             cwd=p.get("cwd") or "",
+            terminal_id=p.get("terminal_id") or "",
             place=places.get(p["pane_id"]),
         ))
     return out
