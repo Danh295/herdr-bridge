@@ -205,7 +205,12 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
   - detaching leaves the pane running at its own size (188x50);
   - agent detection is untouched: `claude` started in that pane was detected.
 - So shell mirrors can work like agent mirrors, with no wrapper and no herdr change. This supersedes the polled-mirror and wrapper ideas above.
-- Not yet checked: whether it allows one client per terminal like `agent attach` (so `--takeover` races apply), whether the attach resizes the pane like `agent attach` does (ADR 0001), and whether a pane's `terminal_id` ever changes while the pane lives.
+- Follow-up checks (2026-12-16, herdr 0.9.5, throwaway panes), all CONFIRMED:
+  - **Resize:** the attach sizes the pane to the client, and follows it (100x30, then 70x20). After the client detaches the pane returns to its own size (188x50). Same as `agent attach`, so ADR 0001 and anchors apply unchanged.
+  - **One client:** a second attach fails with "terminal ... already has an attached client; retry with --takeover". `--takeover` (must come after the id) ends the old client ("terminal attach taken over") and the new one gets the stream. `agent attach` and `terminal attach` share this slot: a terminal attach failed while the plugin bridge's mirror held the pane via `agent attach`. So the real bridge vs test bridge race applies to shell panes too.
+  - **terminal_id is stable** across split, zoom on/off, workspace rename and moving the pane to another tab (the pane id was kept too).
+  - **Pane close** ends the attach within 0.1 s ("terminal attach ended: terminal ... not found"), as with `agent attach`.
+- Not testable without restarting a server: whether `terminal_id` survives a server restart or handoff.
 
 ## 2026-12-14: Size follows focus; arrangements independent (ADR 0003)
 - The desktop app (Herdr.app, `herdr-core connect` child) attaches every mirror in its Spaces, so all mirrors were held at app pane sizes (e.g. 104x13 in a 121x22 TUI pane): the "lifted" panes. CONFIRMED (`hc get`, `herdr-app ls`). `hc get`'s `identity` is the terminal type fixed at start, not the last viewer.
