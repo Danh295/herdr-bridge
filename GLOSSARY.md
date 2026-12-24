@@ -5,7 +5,7 @@ Makes agents running in the herdr TUI visible and usable from the official Herdr
 ## Language
 
 **Agent pane**:
-A herdr TUI pane that herdr reports as running an agent (detected or registered).
+A herdr TUI pane that herdr reports as running an agent (detected or registered). A pane turns from shell pane to agent pane and back as agents start and exit; its mirror stays, unless a different agent takes the pane over.
 _Avoid_: agent terminal, session
 
 **Shell pane**:
@@ -13,7 +13,7 @@ A herdr TUI pane with no agent, whatever runs in it (a shell, vim, a dev server)
 _Avoid_: terminal pane, plain pane
 
 **Mirror**:
-The herdr-core terminal that stands in for one TUI pane, so the apps can see and drive it.
+The herdr-core terminal that stands in for one TUI pane, agent pane or shell pane, so the apps can see and drive it.
 _Avoid_: proxy, clone, core pane
 
 **Status socket**:
@@ -57,7 +57,7 @@ The agent state a mirror announces to the apps; only mirrors with one are listed
 _Avoid_: OSC state, badge
 
 **Dismissed mirror**:
-A mirror closed from an app; the pane itself keeps running. It stays gone until its pane's agent next becomes blocked or done, or, for a shell pane, until an agent starts in it.
+A mirror that ended without the bridge asking, usually closed from an app; the pane itself keeps running. It stays gone until its pane's agent next becomes blocked or done, or, for a shell pane, until an agent starts in it.
 _Avoid_: hidden, muted
 
 **Adoption**:
