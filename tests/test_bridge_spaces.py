@@ -192,7 +192,7 @@ class Reconcile(Case):
         gone = {"id": space_id("default", "w9"), "name": "gone", "folder": "/", "tabs": []}
         stale = {"id": space_id("default", "w1"), "name": "stale", "folder": "/", "tabs": []}
         self.core.docs[DOC] = (3, {"spaces": [USER_SPACE, gone, stale]})
-        self.bridge.spaces._store([gone["id"], stale["id"]])
+        self.bridge.spaces._store([gone["id"], stale["id"]], [])
 
     def test_spaces_of_vanished_workspaces_are_swept_once_the_listing_is_complete(self):
         self.start_with_old_spaces()

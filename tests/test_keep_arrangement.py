@@ -51,6 +51,17 @@ class KeepArrangement(unittest.TestCase):
         self.assertIn({"type": "block", "id": "mine", "content": {"mod": "files"}},
                       root["children"])
 
+    def test_a_terminal_the_bridge_did_not_make_stays_where_it_is(self):
+        app = dict(APP_ROOT, children=[block("app1", "t8")] + APP_ROOT["children"])
+        wanted = dict(TUI_ROOT, children=[block("pA", "t1"), block("pC", "t3")])
+        root = keep_arrangement(app, wanted, ours={"pA", "pB", "pC"})
+        self.assertEqual([c["id"] for c in root["children"]], ["app1", "pA", "pC"])
+
+    def test_a_mirror_the_app_gave_a_block_of_its_own_is_not_added_twice(self):
+        app = dict(APP_ROOT, children=[APP_ROOT["children"][1], block("app1", "t1")])
+        root = keep_arrangement(app, TUI_ROOT, ours={"pA", "pB", "pC"})
+        self.assertEqual([c["id"] for c in root["children"]], ["user-split", "pA"])
+
     def test_all_gone_but_one_still_leaves_a_row_root(self):
         wanted = dict(TUI_ROOT, children=[block("pB", "t2"), block("pE", "t5")])
         root = keep_arrangement(APP_ROOT, wanted)

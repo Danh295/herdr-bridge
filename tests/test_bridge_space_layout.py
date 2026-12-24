@@ -168,9 +168,9 @@ class WhileTheAppRuns(Case):
         return {"type": "row", "id": self.root()["id"], "children": [
             {"type": "block", "id": ids[t], "content": {"terminal": t}} for t in terminals]}
 
-    def test_agents_appearing_while_the_app_runs_are_added_in_a_row(self):
+    def test_agents_appearing_while_the_app_runs_go_where_the_tui_has_them(self):
         self.handle(AppPresence(True), *(PanePresent(placed(*r)) for r in STACKED))
-        self.assertEqual(outline(self.root()), ("row", "t1", "t2", "t3"))
+        self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))
 
     def test_the_app_quitting_writes_the_tuis_arrangement_back(self):
         self.handle(*(PanePresent(placed(*r)) for r in STACKED), AppPresence(True))

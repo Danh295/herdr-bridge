@@ -153,22 +153,27 @@ def _leaves(node, out=None) -> dict:
     return out
 
 
-def _prune_tree(node, wanted: dict):
-    """`node` with terminal blocks not in `wanted` (block id -> wanted block) removed, the rest
-    pointed at their wanted content, and splits left with one child replaced by that child (it
-    takes the split's size). Blocks without a terminal (the user's own mods) are kept. None if
-    nothing is left."""
+def _is_terminal(block) -> bool:
+    content = block.get("content")
+    return isinstance(content, dict) and "terminal" in content
+
+
+def _prune_tree(node, wanted: dict, ours=None):
+    """`node` with the bridge's blocks that are not in `wanted` (block id -> wanted block)
+    removed, the rest pointed at their wanted content, and splits left with one child replaced by
+    that child (it takes the split's size). The user's own blocks are kept: every block that is
+    not in `ours`, the ids of the blocks the bridge made. When those ids aren't known (None),
+    every terminal counts as the bridge's. None if nothing is left."""
     if not isinstance(node, dict):
         return node
     if node.get("type") == "block":
-        content = node.get("content")
-        is_terminal = isinstance(content, dict) and "terminal" in content
         if node.get("id") in wanted:
             return dict(node, content=wanted[node["id"]]["content"])
-        return None if is_terminal else node
+        made_here = _is_terminal(node) if ours is None else node.get("id") in ours
+        return None if made_here else node
     if "children" not in node:
         return node
-    children = [c for c in (_prune_tree(c, wanted) for c in node.get("children") or [])
+    children = [c for c in (_prune_tree(c, wanted, ours) for c in node.get("children") or [])
                 if c is not None]
     if not children:
         return None
@@ -182,38 +187,126 @@ def _prune_tree(node, wanted: dict):
     return dict(node, children=children)
 
 
-def keep_arrangement(existing_root, wanted_root) -> dict:
+def _claim(node, wanted: dict):
+    """`node` with blocks the app made for one of the bridge's mirrors (it does when it gives a
+    parked terminal a pane again) under the bridge's block id, so the mirror isn't added twice."""
+    have = _leaves(node)
+    by_terminal = {b["content"]["terminal"]: bid for bid, b in wanted.items() if bid not in have}
+
+    def walk(n):
+        if not isinstance(n, dict):
+            return n
+        if n.get("type") == "block":
+            if n.get("id") not in wanted and _is_terminal(n):
+                bid = by_terminal.pop(n["content"]["terminal"], None)
+                return n if bid is None else dict(n, id=bid)
+            return n
+        return dict(n, children=[walk(c) for c in n["children"]]) if n.get("children") else n
+    return walk(node)
+
+
+def _order(node) -> set:
+    """How a tree arranges its blocks, whatever their sizes: (split type, block, later block) for
+    every two blocks, by the split that separates them."""
+    out = set()
+
+    def walk(n):
+        if not isinstance(n, dict):
+            return []
+        if n.get("type") == "block":
+            return [n.get("id")]
+        seen = []
+        for child in n.get("children") or []:
+            ids = walk(child)
+            out.update((n.get("type"), a, b) for a in seen for b in ids)
+            seen += ids
+        return seen
+    walk(node)
+    return out
+
+
+def _only(node, keep: dict):
+    """`node` with just the blocks in `keep`."""
+    return _prune_tree(node, keep, set(_leaves(node)))
+
+
+def _with_blocks(root, blocks) -> dict:
+    """`root` with `blocks` at its end, each at the default size."""
+    blocks = [{k: v for k, v in b.items() if k != "size"} for b in blocks]
+    return dict(root, children=list(root.get("children") or []) + blocks) if blocks else root
+
+
+def _theirs(root, wanted: dict, ours=None) -> list:
+    """The user's own blocks in a Space tab tree."""
+    return [b for bid, b in _leaves(_prune_tree(root, wanted, ours)).items() if bid not in wanted]
+
+
+def tui_arrangement(existing_root, wanted_root, ours=None) -> dict:
+    """The TUI's arrangement (`wanted_root`), then the user's own blocks from the app's tree."""
+    wanted = _leaves(wanted_root)
+    return _with_blocks(wanted_root, _theirs(_claim(existing_root, wanted), wanted, ours))
+
+
+def keep_arrangement(existing_root, wanted_root, ours=None) -> dict:
     """The Space tab tree as the app has it, brought up to date with `wanted_root`'s blocks:
     blocks of mirrors that are gone are removed, kept mirrors keep their place (with their
-    current address), and new mirrors are added at the end of the root. Used while the desktop
-    app is open, so the app's own arrangement is never overwritten by the TUI's."""
+    current address), and the user's own blocks stay (`ours`: see _prune_tree). Used while the
+    desktop app is open, so an arrangement made in the app is never overwritten by the TUI's.
+
+    New mirrors go where the TUI has them if the app still arranges the others as the TUI does,
+    else at the end of the root."""
     wanted = _leaves(wanted_root)
     if not isinstance(existing_root, dict):
         return wanted_root
-    root = _prune_tree(existing_root, wanted)
+    existing = _claim(existing_root, wanted)
+    root = _prune_tree(existing, wanted, ours)
     if root is None:
         return wanted_root
-    have = _leaves(root)
-    new = [dict(b) for bid, b in wanted.items() if bid not in have]
-    for b in new:
-        b.pop("size", None)
+    have = {bid: b for bid, b in _leaves(root).items() if bid in wanted}
+    new = [b for bid, b in wanted.items() if bid not in have]
+    if new and _order(_only(root, have)) == _order(_only(wanted_root, have)):
+        return tui_arrangement(existing_root, wanted_root, ours)
     if root.get("type") == "block":  # one block left as root: wrap it to append beside it
         root = {"type": "row", "children": [root]}
-    if new:
-        root = dict(root, children=list(root.get("children", [])) + new)
+    root = dict(_with_blocks(root, new))
     root["id"] = existing_root.get("id", wanted_root.get("id"))
     root.pop("size", None)
     return root
 
 
-def merge_spaces(value, desired: dict, owned: set, prune: bool = True, keep: bool = False):
+def _left_behind(space: dict, ours) -> Optional[dict]:
+    """A Space whose mirrors are all gone, without the bridge's blocks, if the user has terminals
+    of their own in it; else None. (Removing those makes the app add them back in a new Space.)"""
+    if ours is None:
+        return None
+    tabs, terminals = [], False
+    for tab in space.get("tabs", []):
+        root = tab.get("root") if isinstance(tab, dict) else None
+        if isinstance(root, dict):
+            left = _prune_tree(root, {}, ours)
+            if left is None:
+                continue
+            terminals = terminals or any(_is_terminal(b) for b in _leaves(left).values())
+            if left != root:
+                if left.get("type") == "block":
+                    left = {"type": "row", "children": [left]}
+                left = dict(left, id=root.get("id"))
+                left.pop("size", None)
+                tab = dict(tab, root=left)
+        tabs.append(tab)
+    return dict(space, tabs=tabs) if terminals else None
+
+
+def merge_spaces(value, desired: dict, owned: set, prune: bool = True, keep: bool = False,
+                 blocks=None):
     """The document value with the bridge's Spaces brought to `desired` (space id -> Space dict).
 
     Only Spaces whose id is in `owned` or `desired` are touched: an owned Space still desired is
     updated in place (name, folder and its own tab; unknown keys and extra tabs it gained are
     kept), one no longer desired is removed (only if `prune`), a new one is appended. With
-    `keep`, an existing Space keeps its own arrangement (see keep_arrangement). `value` is not
-    modified; everything not touched is returned exactly as read."""
+    `keep`, an existing Space keeps its own arrangement (see keep_arrangement). `blocks` are the
+    ids of the blocks the bridge made; the user's own blocks in its Spaces are kept. `value` is
+    not modified; everything not touched is returned exactly as read."""
     if value is None:
         value = {}
     if not isinstance(value, dict) or not isinstance(value.get("spaces", []), list):
@@ -227,28 +320,34 @@ def merge_spaces(value, desired: dict, owned: set, prune: bool = True, keep: boo
         if sid not in ours:
             out.append(sp)
         elif sid in desired:
-            out.append(_update(sp, desired[sid], keep))
+            out.append(_update(sp, desired[sid], keep, blocks))
             placed.add(sid)
         elif not prune:
             out.append(sp)
+        else:
+            left = _left_behind(sp, blocks)
+            if left is not None:
+                out.append(left)
     out.extend(sp for sid, sp in desired.items() if sid not in placed)
     if out or "spaces" in result:
         result["spaces"] = out
     return result
 
 
-def _update(existing: dict, wanted: dict, keep: bool = False) -> dict:
+def _update(existing: dict, wanted: dict, keep: bool = False, blocks=None) -> dict:
     updated = dict(existing)
     updated["name"] = wanted["name"]
     # The folder is set when the Space is created and kept after (it would otherwise flip with
     # pane order, and the user may have changed it in the app).
     updated.setdefault("folder", wanted["folder"])
     mine = wanted["tabs"][0]
-    if keep:
-        old = next((t for t in existing.get("tabs", [])
-                    if isinstance(t, dict) and t.get("id") == mine["id"]), None)
-        if old is not None:
-            mine = dict(old, root=keep_arrangement(old.get("root"), mine["root"]))
+    old = next((t for t in existing.get("tabs", [])
+                if isinstance(t, dict) and t.get("id") == mine["id"]), None)
+    if old is not None:
+        if keep:
+            mine = dict(old, root=keep_arrangement(old.get("root"), mine["root"], blocks))
+        elif blocks is not None and isinstance(old.get("root"), dict):
+            mine = dict(mine, root=tui_arrangement(old["root"], mine["root"], blocks))
     updated["tabs"] = [mine] + [t for t in existing.get("tabs", [])
                                 if isinstance(t, dict) and t.get("id") != mine["id"]]
     return updated
@@ -277,12 +376,26 @@ class SpaceSync:
         except (OSError, ValueError, AttributeError):
             return set()
 
-    def _store(self, ids) -> None:
+    def made_blocks(self) -> Optional[set]:
+        """Ids of the blocks the bridge put in its Spaces; None if a bridge that didn't record
+        them wrote the state (the app's own block ids look the same, so they can't be told)."""
+        try:
+            state = json.loads(self.state_path.read_text())
+            if "blocks" in state:
+                return set(state["blocks"])
+            return None if state.get("ids") else set()
+        except FileNotFoundError:
+            return set()
+        except (OSError, ValueError, AttributeError, TypeError):
+            return None
+
+    def _store(self, ids, blocks) -> None:
         path = self.state_path
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"session": self.session, "ids": sorted(ids)}))
+            tmp.write_text(json.dumps({"session": self.session, "ids": sorted(ids),
+                                       "blocks": sorted(blocks)}))
             os.replace(tmp, path)
         except OSError:
             log.exception("could not write %s", path)
@@ -297,11 +410,14 @@ class SpaceSync:
         if not desired and not owned:
             return True  # nothing of ours anywhere: do not even read the doc
         # Remember the ids before writing, so a crash between write and bookkeeping leaks nothing.
-        self._store(owned | set(desired))
+        wanted = {bid for sp in desired.values() for bid in _leaves(sp["tabs"][0]["root"])}
+        made = self.made_blocks()
+        self._store(owned | set(desired), (made or set()) | wanted)
         for attempt in range(MAX_TRIES):
             try:
                 version, value = self.core.doc_get(DOC)
-                new = merge_spaces(value, desired, owned | set(desired), prune, keep)
+                new = merge_spaces(value, desired, owned | set(desired), prune, keep,
+                                   None if made is None else made | wanted)
                 if new != (value if value is not None else {}):
                     self.core.doc_set(DOC, new, version)
                     self.wrote = True
@@ -319,7 +435,8 @@ class SpaceSync:
             except Exception:
                 log.exception("spaces: could not update %s", DOC)
                 return False
-            self._store(set(desired) if prune else owned | set(desired))
+            self._store(set(desired) if prune else owned | set(desired),
+                        wanted if prune else (made or set()) | wanted)
             return True
         log.error("spaces: gave up updating %s after %d version conflicts", DOC, MAX_TRIES)
         return False
