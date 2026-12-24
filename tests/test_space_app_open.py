@@ -1,6 +1,8 @@
 """The desktop app and the bridge editing one Space while the app is open: the bridge must leave
 the app's own terminals alone, and must not flatten the TUI's arrangement as mirrors arrive."""
 import copy
+import dataclasses
+import json
 import os
 import tempfile
 import unittest
@@ -20,6 +22,8 @@ def pane(pane_id, x, y, width, height):
 LEFT = pane("w1:p1", 0, 0, 60, 48)
 TOP = pane("w1:p2", 60, 0, 120, 20)
 BOTTOM = pane("w1:p3", 60, 20, 120, 28)
+
+MOD = {"type": "block", "id": "files", "content": {"mod": "files"}}
 
 
 def shape(node):
@@ -94,6 +98,73 @@ class AppOpen(unittest.TestCase):
         self.bridge.app_open = False
         self.bridge._sync_spaces()
         self.assertEqual(shape(self.root()), ("row", ["t1", "mine"]))
+
+    def edit_root(self, root):
+        """The user rearranges the Space in the app."""
+        version, value = self.core.docs[DOC]
+        value = copy.deepcopy(value)
+        value["spaces"][0]["tabs"][0]["root"] = dict(root, id=self.root()["id"])
+        self.core.docs[DOC] = (version + 1, value)
+
+    def restart(self):
+        """The bridge died without a clean stop; the next one hasn't listed every pane yet."""
+        self.start()
+        self.bridge._spaces_ready = False
+
+    def listed(self):
+        self.bridge._spaces_ready = True
+        self.bridge._sync_spaces()
+
+    def test_a_new_mirror_leaves_the_users_blocks_where_they_put_them(self):
+        self.bridge.handle(PanePresent(LEFT))
+        self.edit_root({"type": "column", "children": [MOD, self.root()["children"][0]]})
+        self.bridge.handle(PanePresent(TOP))
+        root = self.root()
+        self.assertEqual(root["type"], "column")
+        self.assertEqual(root["children"][0], MOD)
+        self.assertEqual([c["content"].get("terminal") for c in root["children"][1:]],
+                         ["t1", "t2"])
+
+    def test_a_restart_with_the_app_open_keeps_the_arrangement_made_in_the_app(self):
+        self.bridge.handle(PanePresent(LEFT))
+        self.bridge.handle(PanePresent(TOP))
+        left, top = self.root()["children"]
+        self.edit_root({"type": "column", "children": [top, left]})
+        self.restart()
+        for p in (LEFT, TOP):
+            self.bridge.handle(PanePresent(p))
+        self.listed()
+        self.assertEqual(self.root()["type"], "column")
+        self.assertEqual([c["id"] for c in self.root()["children"]], [top["id"], left["id"]])
+
+    def test_after_an_upgrade_blocks_of_panes_that_closed_meanwhile_are_removed(self):
+        other = dataclasses.replace(LEFT, pane_id="w2:p1", workspace_id="w2",
+                                    place=Place("w2:t1", 0, 0, 180, 48))
+        for p in (LEFT, TOP, other):
+            self.bridge.handle(PanePresent(p))
+        path = self.bridge.spaces.state_path  # as a bridge that didn't record block ids left it
+        state = json.loads(path.read_text())
+        del state["blocks"]
+        path.write_text(json.dumps(state))
+        self.restart()
+        self.bridge.handle(PanePresent(LEFT))
+        self.listed()
+        self.assertEqual(len(self.core.docs[DOC][1]["spaces"]), 1)
+        self.assertEqual(len(self.root()["children"]), 1)
+
+    def test_a_space_with_only_the_users_mod_left_stays(self):
+        self.bridge.handle(PanePresent(LEFT))
+        self.edit_root({"type": "row", "children": self.root()["children"] + [MOD]})
+        self.bridge.handle(PaneClosed(LEFT.pane_id))
+        self.assertEqual(self.root()["children"], [MOD])
+
+    def test_a_block_the_app_made_for_a_mirror_goes_with_the_mirror(self):
+        self.bridge.handle(PanePresent(LEFT))
+        self.bridge.handle(PanePresent(TOP))
+        left, top = self.root()["children"]  # minimized and restored: the app's own block now
+        self.edit_root({"type": "row", "children": [left, dict(top, id="adopt:p:t2")]})
+        self.bridge.handle(PaneClosed(TOP.pane_id))
+        self.assertEqual(shape(self.root()), ("row", ["t1"]))
 
 
 if __name__ == "__main__":
