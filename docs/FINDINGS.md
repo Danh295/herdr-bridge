@@ -176,7 +176,69 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
 
 ## 2026-12-12: Spike: can a plain shell pane be mirrored? (herdr 0.9.5)
 - `herdr agent attach <pane>` on a plain shell pane fails at once with `agent_not_found` (exit 1). Targeting the pane's `terminal_id` fails the same way. CONFIRMED.
-- herdr has no other attach: no `pane attach` in the CLI, no attach method in the socket API schema (`herdr api schema --json`). CONFIRMED.
+- ~~herdr has no other attach~~ Wrong: `herdr terminal attach <terminal_id>` exists but is not listed in `herdr --help` (found via herdr issue #5408); see the next-but-one section.
 - `herdr pane report-agent` can make a shell pane an agent, and then attach works: the real plugin bridge mirrored a throwaway shell pane reported as `shell` within 4 s. CONFIRMED. But herdr drops a report whose agent has no detection manifest: `shell` and `terminal` were gone within 0.3 s (once after ~6 s, which ended the bridge's mirror and counted as a dismissal), while `claude` held for the full 25 s (`fallback_reason: default_known_agent_idle_fallback`). CONFIRMED. Reporting shells as a known agent would show the wrong agent in the TUI and app.
 - Custom manifests: herdr loads manifests from `~/.local/state/herdr/agent-detection/remote/`, and the binary contains "skipping unknown remote manifest agent". GUESS: only agents compiled into herdr are accepted, so a plugin can't add a `shell` agent. Not tested.
 - Still open: a mirror that doesn't attach. It would poll `herdr pane read --source visible --ansi` and type with `pane send-text`/`send-keys`. That would be lossy (a polled snapshot, cursor unknown) and is not tried. Or ask herdr upstream for a pane attach.
+
+## 2026-12-12: Spike: a shareable wrapper for shell panes
+- Idea: the pane runs a small wrapper that starts the shell in its own pty, passes it through to the pane, and also streams it to clients on a unix socket; a mirror would be such a client (like Termius over SSH: a live byte stream, not snapshots). Tried on throwaway panes via `herdr pane run <pane> "exec python3 share.py <sock>"`; herdr's `[terminal]` setting (the program new panes run) was not touched.
+- Works (CONFIRMED): output reaches a client in 12-25 ms, a 2000-line burst in ~20 ms; client typing reaches the shell; the shell survives a client leaving.
+- Late join: a raw stream has no current screen. A size toggle (with a pause between) makes the shell redraw its prompt for a new client, but a client joining while vim was open got nothing. A real screen model (as in tmux) would fix this.
+- Blocker (CONFIRMED): herdr detects agents from the pane's foreground process. In a wrapped pane that is the wrapper (`pane process-info` shows Python), so a `claude` started inside it was not detected, while the same process in a plain pane was. Wrapping every pane would hide agents started later in it from herdr (no status, no mirror). Any wrapper has this problem, tmux included. GUESS: the wrapper could watch its inner foreground process and `pane report-agent` on its behalf, but status then depends on herdr applying its screen rules to a reported agent; untested.
+
+
+## 2026-12-14: Shell panes (design spike + phone check)
+- `herdr agent attach` refuses a pane with no agent (`agent_not_found`); `herdr terminal attach <terminal_id>` attaches to it (typing and output work) and stays attached when an agent is reported in the pane. CONFIRMED.
+- herdr allows one attached client per pane terminal: a second `terminal attach` fails with `already has an attached client; retry with --takeover`. CONFIRMED.
+- An unanchored attach sets the pane to 200x120, so shell mirrors need anchors too. CONFIRMED (`stty size` 120 200).
+- OSC 7501: a terminal can gain a status in place, but no 7501 payload clears it (empty, none, clear, end, unknown, ... all ignored). hc 0.1.23 still has no terminal rename. CONFIRMED.
+- Phone (user): a status-less mirror is listed in its Space, opens and takes typing, with no Inbox entry; gaining `blocked/claude` in place adds an Inbox entry. The Inbox list labels an entry with its Space's name (else the terminal's cwd folder); the hc name shows only once opened. CONFIRMED.
+- A printf of OSC 7501 inside the herdr pane does not reach the mirror's hc status (herdr does not pass it through). CONFIRMED.
+- Decisions: `.scratch/terminal-panes/brief.md` (local), summarised in GLOSSARY (**Shell pane**).
+
+## 2026-12-14: `herdr terminal attach` mirrors plain shell panes
+- `herdr terminal attach [--takeover] <terminal_id>` (the pane's `terminal_id` from `pane get`) attaches to any pane's live stream; it is not listed in `herdr --help`. On a throwaway plain shell pane (herdr 0.9.5), all CONFIRMED:
+  - it attaches with no agent on the pane, and output arrives in ~30 ms;
+  - typing through it reaches the shell;
+  - a client attaching while vim is open gets the full current screen (herdr redraws for it);
+  - detaching leaves the pane running at its own size (188x50);
+  - agent detection is untouched: `claude` started in that pane was detected.
+- So shell mirrors can work like agent mirrors, with no wrapper and no herdr change. This supersedes the polled-mirror and wrapper ideas above.
+- Follow-up checks (2026-12-16, herdr 0.9.5, throwaway panes), all CONFIRMED:
+  - **Resize:** the attach sizes the pane to the client, and follows it (100x30, then 70x20). After the client detaches the pane returns to its own size (188x50). Same as `agent attach`, so ADR 0001 and anchors apply unchanged.
+  - **One client:** a second attach fails with "terminal ... already has an attached client; retry with --takeover". `--takeover` (must come after the id) ends the old client ("terminal attach taken over") and the new one gets the stream. `agent attach` and `terminal attach` share this slot: a terminal attach failed while the plugin bridge's mirror held the pane via `agent attach`. So the real bridge vs test bridge race applies to shell panes too.
+  - **terminal_id is stable** across split, zoom on/off, workspace rename and moving the pane to another tab (the pane id was kept too).
+  - **Pane close** ends the attach within 0.1 s ("terminal attach ended: terminal ... not found"), as with `agent attach`.
+- Not testable without restarting a server: whether `terminal_id` survives a server restart or handoff.
+
+## 2026-12-14: Size follows focus; arrangements independent (ADR 0003)
+- The desktop app (Herdr.app, `herdr-core connect` child) attaches every mirror in its Spaces, so all mirrors were held at app pane sizes (e.g. 104x13 in a 121x22 TUI pane): the "lifted" panes. CONFIRMED (`hc get`, `herdr-app ls`). `hc get`'s `identity` is the terminal type fixed at start, not the last viewer.
+- hc `size` events carry no viewer identity, and an older viewer that resizes takes the size back (not only the latest attach). CONFIRMED with two `hc attach` viewers.
+- `hc attach --observe` exists (watch only, never resize), but it's the viewer's choice; the apps don't use it. CONFIRMED (`hc attach --help`, `herdr-core connect` args).
+- `lsappinfo front` / `find bundleid=dev.herdr.app` work from a detached process. CONFIRMED.
+- TUI clients show only in the process list (`herdr`, `herdr --session X`, `herdr session attach X`; they connect via `herdr-client.sock`). GUESS that this covers every way of attaching.
+- herdr `session.snapshot` layouts include `splits` (binary, `direction` right|down, `ratio`, `rect`). `pane.resize {pane_id, direction, amount}` moves that pane's edge on `direction` by |amount| of the owning split's ratio; the sign is ignored; ratios clamp at 0.1/0.9. CONFIRMED on throwaway tabs (nested too).
+- Live test `tests/live/test_focus_live.py`: its body passed (TUI size held against a desktop-sized viewer, app focus follows it, a later viewer standing in for the phone is followed and released), but the run FAILED its cleanup guard: the user's running personal bridge (old code, covers every workspace) also saw the throwaway pane, failed to mirror it (`name_taken`), and its follow-up sync rewrote its own personal Spaces in `herdr-app` (version 1177), re-arranging them from the TUI as old bridges do on every sync. Live tests in a session with a running bridge make that bridge write the doc: ask first, or run them where no bridge runs.
+- Review findings, fixed in code with unit/program tests (CONFIRMED in tests only, not live): with focus detection the anchors are off (an anchor resizing on every TUI layout change took hc's size back from the app); after a bridge Space write while the app runs, mirrors get a 4 s grace so the app's re-layout isn't taken for the phone; whether the app runs is read before the first sync, so a bridge start doesn't overwrite its arrangements.
+- Second review (two-axis), fixed with unit tests (not live): Herdr.app launching while the TUI is in front was taken for the phone and shrank the TUI's agents (no app size known yet, and the bridge notices the launch up to 2.5 s late). Now the launch opens an 8 s grace on every mirror and a grace forgives a "phone" seen in the 4 s before it. A phone attaching while the app was in front overwrote the app's only known size, so once it left, the app's own size looked like the phone; mirrors now remember the app's last 4 sizes. GUESS that 8 s covers the real app's launch: the user checks it.
+- Not yet checked: the real phone and the real desktop app (user). Untested GUESSes: the 1 s focus settle hides alt-tab flicker; the app re-lays out a changed Space within 4 s.
+
+## 2026-12-24: The bridge and the desktop app fought over the app's own terminals
+- Symptom: panes missing from a Space in the app, and stacked TUI panes shown side by side.
+- The app gives a pane to every live terminal labelled `herdr.space`/`herdr.tab` (block id `adopt:p:<terminal>`), halving the last pane to make room. The bridge removed every terminal block that wasn't its mirror, so each sync cost a halving: weights reached 1e-15. CONFIRMED (weights in the live doc halved between two readings; two doc versions per bridge write).
+- The app's other block ids are `p` + 32 hex, like the bridge's, so ids can't tell them apart. CONFIRMED. The bridge now records the blocks it made in `spaces-<session>.json`.
+- With the app open, mirrors were appended to the root one by one, so a bridge restart flattened every Space to a row. CONFIRMED (test, and the 2026-12-17 restart log). They now go where the TUI has them unless the app's arrangement differs.
+
+### The app resizes late when its window is covered
+- Symptom: after a bridge restart, three TUI panes stayed about 30 columns wide (the app's sizes) until Herdr.app had been in front once.
+- With its window covered by the terminal, Herdr.app attached and resized nothing in the 22 s watched, for a pane added to the Space it was showing. In front, it follows within about a second. CONFIRMED (throwaway workspace).
+- GUESS: it catches up when uncovered, past every grace window, and the mirrors took that for the phone. Fixed by expecting the app's next size however late (ADR 0003).
+- `hc schema` has nothing that names or lists a terminal's viewers. CONFIRMED (0.1.23).
+
+## 2026-12-25: Phone check of size follows focus
+- Real phone through iPhone Mirroring, on a throwaway agent with the TUI in front: opening it took the agent from 180x50 to 67x64, then 67x48 (both followed); closing the app from the App Switcher gave it 180x50 back at once. CONFIRMED.
+- Going back to the Inbox (30 s) or to the Home Screen (50 s) did not give the size back: the app stays attached. CONFIRMED.
+- Not checked: the on-screen keyboard, which mirroring doesn't show. A stand-in viewer changing size while open is followed. CONFIRMED.
+- Codex review: every Space write gave all mirrors a 4 s grace, so an agent starting in any workspace could take a just-opened phone (or one whose keyboard opened then) for the app. That grace is gone; only mirrors whose own block changed expect the app. CONFIRMED (unit tests).
+- Known, not fixed, already so in v0.1.1: a mirror dragged to a second tab of its Space in the app is added to the main tab again, and its copy stays in the second tab after the pane closes. CONFIRMED (reproduced with fakes; whether the app offers that drag is not checked).

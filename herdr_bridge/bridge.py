@@ -11,10 +11,12 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from .naming import unique_mirror_name
-from .ports import (INBOX_STATES, SOURCE, AgentPane, AnchorDied, CorePort, HerdrPort,
+from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CorePort,
+                    AppPresence, FocusChanged, HerdrPort, TuiPresence,
                     ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
                     LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
-from .spaces import DesiredSpace, SpaceSync, space_name
+from .arrange import app_boxes, plan
+from .spaces import DOC, DesiredSpace, SpaceSync, block_id, space_id, space_name, tab_id
 
 log = logging.getLogger("herdr_bridge")
 
@@ -23,6 +25,10 @@ log = logging.getLogger("herdr_bridge")
 # instead of respawning it in a tight loop.
 ANCHOR_QUICK_DEATH = 10.0
 ANCHOR_MAX_QUICK_DEATHS = 5
+
+# Seconds after the bridge notices the desktop app launching in which its windows attaching to
+# mirrors are not taken for the phone (the mirror also forgives the few seconds before).
+APP_LAUNCH_GRACE = 8.0
 
 def inbox_state(herdr_status: str) -> str:
     """herdr working|blocked|done|idle map 1:1; anything else (unknown) shows as idle."""
@@ -48,9 +54,19 @@ class TrackedPane:
 
 class Bridge:
     def __init__(self, herdr: HerdrPort, core: CorePort, clock=time.monotonic,
-                 on_stopping=lambda: None):
+                 on_stopping=lambda: None, focus_watcher=None):
         self.herdr = herdr
         self.core = core
+        # Which laptop screen is in front ("tui"/"app"; None: unknown, mirrors keep following
+        # their viewers as before). Every mirror is told, with its TUI pane's size.
+        self.focus_watcher = focus_watcher
+        self.focus = None
+        # With focus detection the mirror owns the agent's size; an anchor would only take
+        # herdr-core's size back from the desktop app whenever the TUI layout changes (a viewer
+        # that resizes becomes the size owner again). Without it, anchors hold the TUI size.
+        self.use_anchors = focus_watcher is None
+        self.app_open = False  # the desktop app is running: its Spaces keep their arrangement
+        self.tui_open = None   # a TUI client is attached (None: not known yet)
         self.clock = clock
         self.on_stopping = on_stopping  # called once, as the clean stop begins
         self.tracked = {}  # pane_id -> TrackedPane
@@ -89,7 +105,19 @@ class Bridge:
                 inbox.put(SocketClosed())  # (events() ends with one already; a second is harmless)
 
         self._load_leftovers()
+        if self.focus_watcher is not None:
+            # Known before the startup listing syncs Spaces, so a bridge (re)start never
+            # overwrites the arrangement of an app that is already running.
+            probe = getattr(self.focus_watcher, "app_running", None)
+            running = probe() if probe else None
+            if running is not None:
+                self.app_open = running
+                self.focus_watcher.app_reported = running
         threading.Thread(target=pump, daemon=True, name="herdr-events").start()
+        if self.focus_watcher is not None:
+            self.focus_watcher.start(lambda focus: inbox.put(FocusChanged(focus)),
+                                     lambda open_: inbox.put(AppPresence(open_)),
+                                     lambda open_: inbox.put(TuiPresence(open_)))
         try:
             while True:
                 event = inbox.get()
@@ -98,6 +126,8 @@ class Bridge:
                     break
                 self.handle(event)
         finally:
+            if self.focus_watcher is not None:
+                self.focus_watcher.stop()
             try:
                 self.on_stopping()
             except Exception:
@@ -130,6 +160,12 @@ class Bridge:
             self._listing_complete()
         elif isinstance(event, MirrorEnded):
             self._mirror_ended(event.address)
+        elif isinstance(event, FocusChanged):
+            self._focus_changed(event.focus)
+        elif isinstance(event, AppPresence):
+            self._app_presence(event.open)
+        elif isinstance(event, TuiPresence):
+            self._tui_presence(event.open)
         elif isinstance(event, WorkspaceRenamed):
             self.workspace_labels[event.workspace_id] = event.label
             self._sync_spaces()
@@ -152,6 +188,79 @@ class Bridge:
             log.exception("could not set status %s on mirror %s", state, tracked.address)
             return
         tracked.state = state
+
+    # ---- laptop view: the agent's size follows the screen in front ----
+
+    def _focus_changed(self, focus):
+        if focus == self.focus:
+            return
+        log.info("laptop focus: %s", focus)
+        self.focus = focus
+        for tracked in list(self.tracked.values()):
+            self._push_view(tracked, size=False)
+
+    def _app_presence(self, open_):
+        if open_ == self.app_open:
+            return
+        self.app_open = open_
+        log.info("desktop app %s", "running: Spaces keep its arrangement" if open_
+                 else "quit: Spaces take the TUI's arrangement")
+        if open_:
+            self._open_grace(APP_LAUNCH_GRACE, "the app launching")
+        else:
+            self._expect_app(False, list(self.tracked.values()))
+            self._sync_spaces()  # the next launch shows the TUI's arrangement
+
+    def _tui_presence(self, open_):
+        """A TUI opened after the app takes the app's proportions. Only a real opening counts
+        (closed -> open), not the first reading when the bridge starts."""
+        was, self.tui_open = self.tui_open, open_
+        if was is False and open_:
+            log.info("TUI opened%s", " while the desktop app runs: taking its proportions"
+                     if self.app_open else "")
+            if self.app_open:
+                self._take_app_proportions()
+
+    def _take_app_proportions(self):
+        """Give each herdr tab's splits the proportions its bridge Space has in the app. Layout
+        events this causes don't feed back: while the app runs, Spaces keep their arrangement."""
+        try:
+            value = self.core.doc_get(DOC)[1] or {}
+            layouts = self.herdr.layouts()
+        except Exception:
+            log.exception("could not read the app's or the TUI's layout")
+            return
+        spaces = {sp.get("id"): sp for sp in value.get("spaces", []) if isinstance(sp, dict)}
+        for layout in layouts:
+            pane_ids = {p["pane_id"] for p in layout.get("panes", [])}
+            mine = [t for t in self.tracked.values() if t.pane_id in pane_ids]
+            if not mine:
+                continue
+            key = mine[0].workspace_id or mine[0].workspace_label
+            space = spaces.get(space_id(self.herdr.session, key)) or {}
+            tab = next((t for t in space.get("tabs", []) if isinstance(t, dict)
+                        and t.get("id") == tab_id(self.herdr.session, key)), None)
+            if tab is None:
+                continue
+            by_block = app_boxes(tab.get("root"))
+            boxes = {t.pane_id: by_block[block_id(self.herdr.session, key, t.pane_id)]
+                     for t in mine if block_id(self.herdr.session, key, t.pane_id) in by_block}
+            for pane_id, direction, amount in plan(layout, boxes):
+                try:
+                    self.herdr.resize_pane(pane_id, direction, amount)
+                    log.info("TUI: %s edge %s by %.2f, as in the app", pane_id, direction, amount)
+                except Exception:
+                    log.exception("could not resize pane %s", pane_id)
+
+    def _push_view(self, tracked, size=True):
+        """Tell the mirror its TUI pane's size and/or the laptop focus. Failures are logged."""
+        tui_size = tracked.size if size else None
+        if tui_size is None and self.focus is None:
+            return
+        try:
+            self.core.set_view(tracked.address, tracked.pane_id, tui_size, self.focus)
+        except Exception:
+            log.exception("could not tell mirror %s the laptop view", tracked.address)
 
     def _pane_present(self, pane):
         self.workspace_labels[pane.workspace_id or pane.workspace_label] = pane.workspace_label
@@ -194,7 +303,7 @@ class Bridge:
         spec = MirrorSpec(
             name=name,
             labels={"source": SOURCE, "herdr_session": self.herdr.session,
-                    "herdr_pane": pane.pane_id},
+                    "herdr_pane": pane.pane_id, "mirror_version": MIRROR_VERSION},
             size=pane.inner_size,
             pane_id=pane.pane_id,
             app=pane.agent,
@@ -212,6 +321,7 @@ class Bridge:
         self.tracked[pane.pane_id] = tracked
         self.herdr.track_pane(pane.pane_id)
         self._start_anchor(tracked)
+        self._push_view(tracked)
         self._sync_spaces()
         log.info("mirror %s (%s) for pane %s at %dx%d (%s)", name, address, pane.pane_id,
                  spec.size.cols, spec.size.rows, spec.state)
@@ -254,7 +364,28 @@ class Bridge:
             if t.pane_id in self.places:
                 ws.places[t.pane_id] = self.places[t.pane_id]
         self.spaces.sync(list(by_ws.values()),
-                         prune=self._spaces_ready if prune is None else prune)
+                         prune=self._spaces_ready if prune is None else prune,
+                         keep=self.app_open)
+        if self.app_open:  # it will resize these; a covered app only once uncovered
+            self._expect_app(True, [
+                t for t in self.tracked.values() if t.address in self.spaces.resized])
+
+    def _expect_app(self, expected, mirrors):
+        for tracked in mirrors:
+            try:
+                self.core.expect_app(tracked.address, tracked.pane_id, expected)
+            except Exception:
+                log.warning("could not tell mirror %s whether to expect the app", tracked.address)
+
+    def _open_grace(self, seconds, why):
+        """Tell every mirror that size changes in the next `seconds` are the desktop app's."""
+        if self.focus is None:
+            return  # mirrors follow the outer size anyway
+        for tracked in list(self.tracked.values()):
+            try:
+                self.core.relayout_grace(tracked.address, tracked.pane_id, seconds)
+            except Exception:
+                log.warning("could not tell mirror %s about %s", tracked.address, why)
 
     # ---- adoption and clean stop (ticket 07) ----
 
@@ -285,7 +416,14 @@ class Bridge:
         infos = self._leftovers.pop(pane.pane_id, None)
         if not infos:
             return False
-        keep, extras = infos[0], infos[1:]
+        current = [i for i in infos if i.version == MIRROR_VERSION]
+        for old in [i for i in infos if i.version != MIRROR_VERSION]:
+            log.info("replacing leftover mirror %s of pane %s: made by an older bridge",
+                     old.address, pane.pane_id)
+            self._remove_leftover(old)
+        if not current:
+            return False
+        keep, extras = current[0], current[1:]
         for extra in extras:
             log.info("removing duplicate leftover mirror %s of pane %s", extra.address, pane.pane_id)
             self._remove_leftover(extra)
@@ -297,6 +435,9 @@ class Bridge:
         self.herdr.track_pane(pane.pane_id)
         self._push_status(tracked, inbox_state(pane.status))
         self._start_anchor(tracked)
+        self._push_view(tracked)
+        if self.focus_watcher is not None and not self.app_open:
+            self._expect_app(False, [tracked])  # the app may have quit while no bridge ran
         self._sync_spaces()
         log.info("adopted mirror %s (%s) for pane %s", keep.name, keep.address, pane.pane_id)
         return True
@@ -349,6 +490,8 @@ class Bridge:
     # ---- anchors (ticket 04) ----
 
     def _start_anchor(self, tracked):
+        if not self.use_anchors:
+            return True
         tracked.anchor_started = self.clock()
         try:
             self.core.start_anchor(tracked.address, tracked.size)
@@ -365,6 +508,9 @@ class Bridge:
         if tracked is None or tracked.size == size:
             return
         tracked.size = size  # remembered even if the resize fails, so a restart uses it
+        self._push_view(tracked)  # before the anchor moves, so the mirror can tell it's not the phone
+        if not self.use_anchors:
+            return
         try:
             self.core.resize_anchor(tracked.address, size)
             log.info("anchor %s -> %dx%d", tracked.address, size.cols, size.rows)

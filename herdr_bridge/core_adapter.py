@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from .anchor import Anchor
-from .control import control_path, send_status, state_dir
+from .control import control_path, send_message, send_status, state_dir, view_message
 from .ports import SOURCE, CorePort, DocConflict, MirrorInfo, MirrorSpec, Size
 
 log = logging.getLogger("herdr_bridge")
@@ -145,6 +145,28 @@ class HcConnect(CorePort):
                     raise
                 time.sleep(0.1)
 
+    def set_view(self, address: str, pane_id: str, tui_size: Optional[Size],
+                 focus: Optional[str], wait: float = 3.0) -> None:
+        """Like set_status: retried while a just-created mirror isn't listening yet."""
+        msg = view_message((tui_size.cols, tui_size.rows) if tui_size else None, focus)
+        if not msg:
+            return
+        path = control_path(self.herdr_socket, pane_id)
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                return send_message(path, msg)
+            except (FileNotFoundError, ConnectionRefusedError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+
+    def relayout_grace(self, address: str, pane_id: str, seconds: float) -> None:
+        send_message(control_path(self.herdr_socket, pane_id), {"grace": seconds})
+
+    def expect_app(self, address: str, pane_id: str, expected: bool) -> None:
+        send_message(control_path(self.herdr_socket, pane_id), {"expect_app": expected})
+
     def doc_get(self, name: str):
         """`(version, value)` of an hc document; version 0 and value None when never written."""
         r = self.call("doc.get", {"name": name})
@@ -173,7 +195,7 @@ class HcConnect(CorePort):
             if labels.get("source") != SOURCE or labels.get("herdr_session") != session:
                 continue
             out.append(MirrorInfo(t["address"], t.get("name") or "", labels.get("herdr_pane", ""),
-                                  t.get("state") == "live"))
+                                  t.get("state") == "live", labels.get("mirror_version", "")))
         return out
 
     def get(self, terminal: str) -> dict:

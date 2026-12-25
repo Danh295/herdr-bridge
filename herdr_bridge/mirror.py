@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mirror program: runs `herdr agent attach <pane>` in a pseudo-terminal it owns.
 
-Input and output pass straight through; the outer terminal's size changes are forwarded to the
-inner pty; an Inbox status (OSC 7501) is written into the output only between proxied chunks
+Input and output pass straight through; the inner pty's size (the real agent pane's) is chosen
+by SizePolicy from the outer terminal's size and what the bridge says about the laptop's TUI; an Inbox status (OSC 7501) is written into the output only between proxied chunks
 AND only when the agent's own escape sequence is complete, so it can never land inside one.
 Status updates arrive on an optional control channel (see control.py). When the inner attach
 exits, so does the mirror (the real agent is untouched).
@@ -89,13 +89,183 @@ class EscapeTracker:
                 self.utf8_left = 3
 
 
+# hc's size for a terminal no viewer is attached to: never a size anybody is looking at.
+HEADLESS = (200, 120)
+
+# For this long after the bridge first speaks to a new mirror, size changes are taken to be the
+# desktop app attaching it (an open app picks up a new mirror within a second or two), not the
+# phone, which can't open a terminal it hasn't been shown yet.
+ATTACH_GRACE = 5.0
+
+# A grace from the bridge also covers this many seconds before it arrived: the bridge notices the
+# desktop app launching only on its next poll, after the app may already have attached.
+LATE_GRACE = 4.0
+
+# Once a covered desktop app starts catching up (see SizePolicy.expect_app), its further size changes
+# for this long are part of the same catch-up.
+CATCH_UP_GRACE = 4.0
+
+# How many of the desktop app's sizes are remembered (its windows and zoom levels).
+APP_SIZES = 4
+
+
+class SizePolicy:
+    """Chooses the inner pty's size, which is the size the real agent pane gets.
+
+    The outer size is the one herdr-core gives this terminal: that of its most recently attached
+    viewer still connected (the desktop app, the phone, or the bridge's anchor). The bridge adds
+    the TUI pane's size and which laptop screen is in front ("tui" or "app"). Rules:
+      - Nothing from the bridge yet (an older bridge, or no focus detection): follow the outer
+        size, as before.
+      - App in front: follow the outer size (the desktop app's), except hc's headless size.
+      - TUI in front: keep the TUI pane's size, unless the outer size changes to one that is
+        neither the TUI's nor the desktop app's last known size: that is taken to be the phone,
+        and followed until the outer size comes back or the laptop focus changes. Changes in the
+        first ATTACH_GRACE seconds, and in a grace the bridge opens (the desktop app
+        launching), are the desktop app's. So is the next unexplained one, however
+        late, while the bridge says the app still has to catch up (expect_app).
+    The desktop app's sizes are remembered as a short list, so a phone attached while the app was
+    in front, once gone, leaves the app's own size still known.
+    Sizes are (cols, rows) tuples."""
+
+    def __init__(self, outer, clock=time.monotonic, grace=ATTACH_GRACE):
+        self.clock = clock
+        self.grace = grace
+        self.grace_until = None  # set when the bridge first speaks
+        self.outer = outer
+        self.tui = None
+        self.focus = None      # None | "tui" | "app"
+        self.app_sizes = []    # outer sizes seen from the desktop app, most recent last
+        self.phone = False
+        self.phone_since = None
+        self.app_expected = False  # the app still has to resize this terminal (expect_app)
+        self.assumed = []          # sizes taken for the app's only because it was expected
+
+    def _known(self, size) -> bool:
+        return size in (self.tui, HEADLESS) or size in self.app_sizes
+
+    def _app_size(self, size) -> None:
+        if size == HEADLESS:
+            return
+        if size in self.app_sizes:
+            self.app_sizes.remove(size)
+        self.app_sizes = (self.app_sizes + [size])[-APP_SIZES:]
+
+    def _set_phone(self, phone: bool) -> None:
+        if phone and not self.phone:
+            self.phone_since = self.clock()
+        self.phone = phone
+
+    def on_outer(self, outer) -> None:
+        if outer == self.outer:
+            return
+        self.outer = outer
+        if self.focus == "app":
+            self._app_size(outer)
+            self._set_phone(False)
+        elif self.focus == "tui":
+            if self.grace_until is not None and self.clock() < self.grace_until:
+                self._app_size(outer)
+                self._set_phone(False)
+                self._caught_up(outer)
+            elif self._known(outer):
+                if not self.phone:  # else it is the phone leaving, which says nothing of the app
+                    self._caught_up(outer)
+                self._set_phone(False)
+            elif self.app_expected and not self.phone:  # an open phone may resize itself
+                self._app_size(outer)
+                self.assumed.append(outer)
+                self._set_phone(False)
+                self._caught_up(outer)
+            else:
+                self._set_phone(True)
+                self.phone_since = self.clock()  # the latest unexplained size, for a late grace
+
+    def _caught_up(self, outer) -> None:
+        """The app sized this terminal: it is no longer expected, bar the rest of this catch-up."""
+        if not self.app_expected or outer in (self.tui, HEADLESS):
+            return
+        self.app_expected = False
+        self.open_grace(CATCH_UP_GRACE)
+
+    def expect_app(self, expected: bool) -> None:
+        """The bridge changed this terminal's Space, so the desktop app will resize it. An app
+        whose window is covered pauses and does so only once uncovered, however much later: until
+        then the next unexplained size is the app's, not the phone's. False: the app quit."""
+        self.app_expected = expected
+        if not expected:
+            self._forget_assumed()
+        elif self._take_back_late_phone():  # the app was quicker than this message
+            self.assumed.append(self.outer)
+            self._caught_up(self.outer)
+
+    def _forget_assumed(self) -> None:
+        self.app_sizes = [s for s in self.app_sizes if s not in self.assumed]
+        self.assumed = []
+
+    def open_grace(self, seconds: float) -> None:
+        """Size changes in the next `seconds` are the desktop app's (it is launching, or catching
+        up), not the phone's; so is a "phone" seen in the LATE_GRACE seconds before."""
+        self._take_back_late_phone()
+        until = self.clock() + seconds
+        self.grace_until = until if self.grace_until is None else max(self.grace_until, until)
+
+    def _take_back_late_phone(self) -> bool:
+        if not self.phone or self.clock() - self.phone_since > LATE_GRACE:
+            return False
+        self._app_size(self.outer)
+        self._set_phone(False)
+        return True
+
+    def on_view(self, tui=None, focus=None) -> None:
+        if self.grace_until is None:
+            self.grace_until = self.clock() + self.grace
+        if tui is not None:
+            self.tui = tui
+        if focus in ("tui", "app") and focus != self.focus:
+            first = self.focus is None
+            if self.focus == "app":
+                self.app_expected = False  # it was in front, so it has caught up
+            self.focus = focus
+            if focus == "app" and not self.phone:
+                self._forget_assumed()  # its real size shows now; that may have been the phone's
+            self._set_phone(False)
+            if first and not self._known(self.outer):
+                self._caught_up(self.outer)
+            if focus == "app" or (first and not self._known(self.outer)):
+                # Whatever viewer sized the terminal before the bridge spoke is taken to be the
+                # desktop app (its windows stay attached), not the phone.
+                self._app_size(self.outer)
+        if self.focus == "tui" and self.phone and self.outer == self.tui:
+            self._set_phone(False)
+
+    def target(self):
+        if self.tui is None or self.focus is None:
+            return self.outer
+        if self.focus == "app":
+            return self.tui if self.outer == HEADLESS else self.outer
+        return self.outer if self.phone else self.tui
+
+
 def _write_all(fd: int, data: bytes) -> None:
     while data:
         data = data[os.write(fd, data):]
 
 
 def _winsize(fd: int):
-    return fcntl.ioctl(fd, termios.TIOCGWINSZ, struct.pack("HHHH", 0, 0, 0, 0))
+    """(cols, rows) of a terminal."""
+    rows, cols, _, _ = struct.unpack(
+        "HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, struct.pack("HHHH", 0, 0, 0, 0)))
+    return cols, rows
+
+
+def _parse_size(value):
+    """{"cols": c, "rows": r} -> (c, r), or None if it isn't a usable size."""
+    try:
+        cols, rows = int(value["cols"]), int(value["rows"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    return (cols, rows) if cols > 0 and rows > 0 else None
 
 
 def _bind_control(path: str) -> socket.socket:
@@ -161,11 +331,32 @@ def run(argv_inner, env, state, app, control=None) -> int:
         finally:
             os._exit(127)
 
-    def sync_size():
+    try:
+        grace = float(os.environ.get("HERDR_BRIDGE_ATTACH_GRACE", ATTACH_GRACE))
+    except ValueError:
+        grace = ATTACH_GRACE
+    try:
+        policy = SizePolicy(_winsize(out_fd), grace=grace)
+    except OSError:  # not a terminal (tests): nothing to follow
+        policy = SizePolicy(HEADLESS, grace=grace)
+    applied = []
+
+    def apply_size():
+        cols, rows = policy.target()
+        if applied and applied[0] == (cols, rows):
+            return
         try:
-            fcntl.ioctl(master, termios.TIOCSWINSZ, _winsize(out_fd))
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            applied[:] = [(cols, rows)]
         except OSError:
             pass
+
+    def sync_size():
+        try:
+            policy.on_outer(_winsize(out_fd))
+        except OSError:
+            pass
+        apply_size()
 
     wake_r, wake_w = socket.socketpair()
     wake_r.setblocking(False)
@@ -227,9 +418,20 @@ def run(argv_inner, env, state, app, control=None) -> int:
                 for line in _take_messages(clients, conn, chunk):
                     try:
                         msg = json.loads(line)
-                        new_app = str(msg.get("app", app))
-                        pending = osc7501(str(msg["state"]), new_app)
-                        app = new_app
+                        if not isinstance(msg, dict):
+                            continue
+                        if "state" in msg:
+                            new_app = str(msg.get("app", app))
+                            pending = osc7501(str(msg["state"]), new_app)
+                            app = new_app
+                        if "tui_size" in msg or "focus" in msg:
+                            policy.on_view(_parse_size(msg.get("tui_size")), msg.get("focus"))
+                            apply_size()
+                        if "expect_app" in msg:
+                            policy.expect_app(bool(msg["expect_app"]))
+                        if "grace" in msg:
+                            policy.open_grace(min(30.0, max(0.0, float(msg["grace"]))))
+                            apply_size()  # it may take back a size taken for the phone
                     except (ValueError, KeyError, TypeError, AttributeError):
                         pass  # ignore junk; never take the mirror down
                 if not chunk:

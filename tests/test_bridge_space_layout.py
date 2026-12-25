@@ -3,7 +3,8 @@ import unittest
 from dataclasses import replace
 
 from herdr_bridge.herdr_adapter import EventTranslator, panes_from_snapshot
-from herdr_bridge.ports import LayoutChanged, PaneClosed, PanePresent, Place
+from herdr_bridge.ports import AppPresence, TuiPresence, LayoutChanged, PaneClosed, PanePresent, Place
+from herdr_bridge.spaces import DOC, _leaves
 from tests.test_bridge_spaces import Case, pane
 
 
@@ -133,3 +134,85 @@ class FromHerdr(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhileTheAppRuns(Case):
+    """Rules: both open -> independent arrangements; the app opened later shows the TUI's; the
+    app quitting writes the TUI's back for its next launch."""
+
+    def root(self):
+        return self.spaces()["Portfolio"]["tabs"][0]["root"]
+
+    def set_app_root(self, root):
+        version, value = self.core.docs[DOC]
+        value["spaces"][0]["tabs"][0]["root"] = root
+        self.core.docs[DOC] = (version + 1, value)
+
+    def test_tui_changes_do_not_rewrite_the_apps_arrangement_while_it_runs(self):
+        self.handle(*(PanePresent(placed(*r)) for r in STACKED))  # app closed: TUI arrangement
+        self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))
+        self.handle(AppPresence(True))
+        app_root = {"type": "row", "id": self.root()["id"], "children": [  # user rearranges
+            {"type": "block", "id": b["id"], "content": b["content"]}
+            for b in self.root()["children"][0]["children"] + [self.root()["children"][1]]]}
+        self.set_app_root(app_root)
+        self.handle(LayoutChanged({"w1:p3": Place("w1:t1", 0, 0, 186, 10)}))  # TUI moves panes
+        self.assertEqual(outline(self.root()), ("row", "t1", "t2", "t3"))
+        self.handle(PanePresent(placed("w1:p4", 0, 10, 186, 40)))  # a new agent still shows
+        self.assertEqual(outline(self.root()), ("row", "t1", "t2", "t3", "t4"))
+        self.handle(PaneClosed("w1:p2"))
+        self.assertEqual(outline(self.root()), ("row", "t1", "t3", "t4"))
+
+    def flat_app_root(self, *terminals):
+        ids = {b["content"]["terminal"]: bid for bid, b in _leaves(self.root()).items()}
+        return {"type": "row", "id": self.root()["id"], "children": [
+            {"type": "block", "id": ids[t], "content": {"terminal": t}} for t in terminals]}
+
+    def test_agents_appearing_while_the_app_runs_go_where_the_tui_has_them(self):
+        self.handle(AppPresence(True), *(PanePresent(placed(*r)) for r in STACKED))
+        self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))
+
+    def test_the_app_quitting_writes_the_tuis_arrangement_back(self):
+        self.handle(*(PanePresent(placed(*r)) for r in STACKED), AppPresence(True))
+        self.set_app_root(self.flat_app_root("t3", "t1", "t2"))
+        self.handle(LayoutChanged({"w1:p3": Place("w1:t1", 64, 0, 122, 50)}))
+        self.assertEqual(outline(self.root()), ("row", "t3", "t1", "t2"))
+        self.handle(AppPresence(False))
+        self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))
+
+
+class TuiOpensAfterTheApp(Case):
+    """Rule: the TUI opened after the app takes the app's proportions (not its structure)."""
+
+    def setUp(self):
+        super().setUp()
+        self.handle(*(PanePresent(placed(*r)) for r in STACKED))  # ("row", ("column", t1, t2), t3)
+        self.herdr.tab_layouts = [{
+            "tab_id": "w1:t1", "workspace_id": "",
+            "panes": [{"pane_id": p, "rect": {"x": x, "y": y, "width": w, "height": h}}
+                      for p, x, y, w, h in STACKED],
+            "splits": [{"id": "root", "direction": "right", "ratio": 64 / 186,
+                        "rect": {"x": 0, "y": 0, "width": 186, "height": 50}},
+                       {"id": "left", "direction": "down", "ratio": 0.5,
+                        "rect": {"x": 0, "y": 0, "width": 64, "height": 50}}]}]
+        # in the app the user made the left column as wide as the right pane
+        version, value = self.core.docs[DOC]
+        root = value["spaces"][0]["tabs"][0]["root"]
+        root["children"][0]["size"] = {"weight": 1}
+        root["children"][1]["size"] = {"weight": 1}
+        self.core.docs[DOC] = (version + 1, value)
+
+    def test_opening_the_tui_while_the_app_runs_takes_its_proportions(self):
+        self.handle(TuiPresence(False), AppPresence(True), TuiPresence(True))
+        [(pane_id, direction, amount)] = self.herdr.resizes
+        self.assertIn(pane_id, ("w1:p1", "w1:p2"))  # either's right edge is the boundary
+        self.assertEqual(direction, "right")
+        self.assertAlmostEqual(amount, 0.5 - 64 / 186, places=3)
+
+    def test_nothing_happens_without_the_app_or_on_the_first_reading(self):
+        self.handle(TuiPresence(False), TuiPresence(True))  # app not running
+        self.handle(AppPresence(True))
+        bridge2 = self.bridge
+        bridge2.tui_open = None
+        self.handle(TuiPresence(True))  # bridge (re)start with the TUI already open
+        self.assertEqual(self.herdr.resizes, [])

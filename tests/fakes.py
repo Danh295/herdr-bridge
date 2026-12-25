@@ -10,6 +10,8 @@ class FakeHerdr(HerdrPort):
         self._session = session
         self.tracked = set()
         self.elsewhere = set()  # pane ids existing outside the bridge's scope (ticket 07)
+        self.tab_layouts = []   # what layouts() returns
+        self.resizes = []       # (pane_id, direction, amount) of every resize_pane
         self._events = [PanePresent(e) if isinstance(e, AgentPane) else e for e in events]
 
     @property
@@ -26,6 +28,12 @@ class FakeHerdr(HerdrPort):
     def untrack_pane(self, pane_id):
         self.tracked.discard(pane_id)
 
+    def layouts(self):
+        return self.tab_layouts
+
+    def resize_pane(self, pane_id, direction, amount):
+        self.resizes.append((pane_id, direction, amount))
+
     def pane_elsewhere(self, pane_id):
         return pane_id in self.elsewhere
 
@@ -36,6 +44,9 @@ class FakeCore(CorePort):
         self.created = []  # every spec ever created, in order
         self.anchors = {}
         self.statuses = {}
+        self.views = {}
+        self.graces = []
+        self.expected = []           # (address, expected) of every expect_app
         self.removed = []            # addresses passed to remove_mirror, in order
         self.leftovers = []          # MirrorInfo found at start that this fake didn't create
         self.leftover_sessions = {}  # address -> session, for leftovers of other sessions
@@ -63,7 +74,8 @@ class FakeCore(CorePort):
     def session_mirrors(self, session):
         """Live mirrors this fake created (for `session`), plus `self.leftovers` (MirrorInfo seeded
         by a test: finished ones, orphans, other sessions' - filter those by `leftover_sessions`)."""
-        live = [MirrorInfo(a, s.name, s.pane_id, True) for a, s in self.mirrors.items()
+        live = [MirrorInfo(a, s.name, s.pane_id, True, s.labels.get("mirror_version", ""))
+                for a, s in self.mirrors.items()
                 if s.labels.get("herdr_session") == session]
         return live + [m for m in self.leftovers
                        if self.leftover_sessions.get(m.address, session) == session]
@@ -89,6 +101,16 @@ class FakeCore(CorePort):
 
     def set_status(self, address, pane_id, state, app):
         self.statuses.setdefault(address, []).append((state, app))
+
+    def relayout_grace(self, address, pane_id, seconds):
+        self.graces.append((address, seconds))
+
+    def expect_app(self, address, pane_id, expected):
+        self.expected.append((address, expected))
+
+    # views: address -> list of (tui_size, focus) pushed
+    def set_view(self, address, pane_id, tui_size, focus):
+        self.views.setdefault(address, []).append((tui_size, focus))
 
     # ---- documents (ticket 11) ----
     def doc_get(self, name):

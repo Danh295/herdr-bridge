@@ -18,9 +18,14 @@ Unofficial community plugin, not affiliated with the herdr project.
   named `<session>.<workspace>.<agent>`. Mirrors follow the panes: a new agent gets a mirror, and
   closing a pane removes its mirror.
 - Live Inbox status: the mirror re-announces the agent's status whenever herdr reports a change.
-- Keeps the laptop size: an attached viewer holds the mirror at the pane's real size, so the agent
-  doesn't get resized to herdr-core's 200x120 default. While the app has a mirror open, the agent
-  takes the phone's size; it goes back to the laptop size when the app closes.
+- The agent's size follows the laptop screen in front: the TUI pane's size, or, while the Herdr
+  desktop app is the frontmost app, the app's pane size. While the phone has a mirror open, the
+  agent takes the phone's size; it goes back when the phone closes it. (macOS; elsewhere the
+  bridge holds the TUI pane's size with an attached viewer, and any app open on a mirror resizes
+  the agent while it is.)
+- TUI and desktop app keep their own pane arrangements while both are open. Opening the app shows
+  the TUI's arrangement; opening the TUI while the app runs gives its splits the app's proportions
+  (only proportions: a split the app arranges along the other axis is left alone).
 - One app Space per herdr workspace, named after the workspace, holding that workspace's mirrors.
   Spaces you made yourself are never changed.
 - In the app, **Close terminal** on a mirror only dismisses it: the real agent keeps running, and the

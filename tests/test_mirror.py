@@ -15,7 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
-from herdr_bridge.control import control_path, send_status
+from herdr_bridge.control import control_path, send_message, send_status, view_message
 from herdr_bridge.mirror import EscapeTracker, osc7501
 
 MIRROR = str(Path(__file__).resolve().parent.parent / "herdr_bridge" / "mirror.py")
@@ -106,7 +106,7 @@ class MirrorProcess:
     """The mirror program running in a pty of a given size, driven like the hc terminal would."""
 
     def __init__(self, test, cols=100, rows=30, control=None, pane="p1", state="blocked",
-                 herdr=None):
+                 herdr=None, env=None):
         self.dir = tempfile.mkdtemp(prefix="mir")
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.herdr = herdr or self._fake_herdr()
@@ -117,7 +117,7 @@ class MirrorProcess:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
-                os.execv(sys.executable, args)
+                os.execve(sys.executable, args, dict(os.environ, **(env or {})))
             finally:
                 os._exit(127)
         self.resize(cols, rows)
@@ -259,6 +259,76 @@ class MirrorProgram(unittest.TestCase):
             s.sendall(b"not json\n[1,2]\n{\"nostate\":1}\n")
         send_status(path, "idle", "claude")
         self.assertTrue(m.pump(lambda o: osc7501("idle", "claude") in o))
+
+    def test_tui_focus_pins_the_agent_to_the_tui_size(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path)  # the desktop app's size
+        self.assertTrue(m.pump(lambda o: b"size=13 104" in o))
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        send_message(path, view_message(focus="app"))
+        self.assertTrue(m.pump(lambda o: o.endswith(b"size=13 104\r\n")))
+        send_message(path, view_message(focus="tui"))
+        self.assertTrue(m.pump(lambda o: o.endswith(b"size=22 121\r\n")))
+
+    def test_an_unexplained_resize_while_the_tui_is_in_front_is_followed(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        time.sleep(0.5)  # past the attach grace
+        m.resize(45, 60)  # the phone attaches
+        self.assertTrue(m.pump(lambda o: b"size=60 45" in o))
+        m.resize(104, 13)  # it leaves: back to the desktop app's viewer
+        self.assertTrue(m.pump(lambda o: o.endswith(b"size=22 121\r\n")))
+
+    def test_a_grace_message_makes_the_next_resize_the_desktop_apps(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        time.sleep(0.5)
+        send_message(path, {"grace": 3})
+        time.sleep(0.2)
+        m.resize(60, 15)  # the app re-lays out
+        self.assertFalse(m.pump(lambda o: b"size=15 60" in o, timeout=1.5))
+
+    def test_a_mirror_told_to_expect_the_app_takes_a_late_resize_for_it(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        send_message(path, {"expect_app": True})
+        time.sleep(0.5)  # past the attach grace
+        m.resize(60, 15)  # the covered app catches up
+        self.assertFalse(m.pump(lambda o: b"size=15 60" in o, timeout=1.5))
+
+    def test_a_late_grace_gives_the_agent_back_the_tui_size(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        time.sleep(0.5)
+        m.resize(60, 15)  # the desktop app launching, before the bridge noticed
+        self.assertTrue(m.pump(lambda o: b"size=15 60" in o))  # taken for the phone
+        mark = len(m.out)
+        send_message(path, {"grace": 8})  # the bridge noticed the launch
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o[mark:]))
+
+    def test_status_still_works_alongside_view_messages(self):
+        path = self.sock()
+        m = MirrorProcess(self, control=path)
+        m.pump(lambda o: b"size=" in o)
+        send_message(path, {"state": "done", "app": "claude", "focus": "tui"})
+        self.assertTrue(m.pump(lambda o: osc7501("done", "claude") in o))
 
     def test_control_socket_is_removed_on_exit(self):
         path = self.sock()

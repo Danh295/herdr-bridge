@@ -15,6 +15,11 @@ INBOX_STATES = ("working", "blocked", "done", "idle")
 # Label value marking a terminal as a mirror made by a bridge (`source=herdr-tui`).
 SOURCE = "herdr-tui"
 
+# Label `mirror_version` on mirrors the bridge creates. A leftover mirror from an older bridge
+# (another value, or none) runs an older mirror program, so it is replaced instead of adopted.
+# 2: the mirror chooses the agent's size from the laptop focus (control `tui_size`/`focus`).
+MIRROR_VERSION = "2"
+
 
 @dataclass(frozen=True)
 class Size:
@@ -117,6 +122,27 @@ class MirrorInfo:
     name: str
     pane_id: str  # its herdr_pane label
     live: bool    # False: finished (exited/killed but not yet removed)
+    version: str = ""  # its mirror_version label ("" if none)
+
+
+@dataclass(frozen=True)
+class FocusChanged:
+    """The laptop screen in front changed: "tui" (herdr TUI) or "app" (Herdr desktop app)."""
+    focus: str
+
+
+@dataclass(frozen=True)
+class AppPresence:
+    """The Herdr desktop app started (open=True) or quit. While it runs, the bridge leaves the
+    arrangement of its Spaces to the app; once it quits, the TUI's is written back."""
+    open: bool
+
+
+@dataclass(frozen=True)
+class TuiPresence:
+    """A herdr TUI client attached to this session (open=True), or the last one left. Opened
+    while the desktop app runs, the TUI takes the app's proportions."""
+    open: bool
 
 
 @dataclass(frozen=True)
@@ -146,6 +172,15 @@ class HerdrPort(ABC):
 
     def untrack_pane(self, pane_id: str) -> None:
         """The bridge stopped tracking this pane: stop its per-pane events. Ticket 05."""
+
+    def layouts(self) -> list:
+        """The session's tab layouts as herdr gives them (`panes` with rects, `splits` with
+        direction and ratio), limited to the port's scope."""
+        return []
+
+    def resize_pane(self, pane_id: str, direction: str, amount: float) -> None:
+        """Move a pane's edge on `direction` by `amount` of its split's ratio (herdr pane.resize)."""
+        raise NotImplementedError
 
     def pane_elsewhere(self, pane_id: str) -> bool:
         """True if the pane exists but outside this port's scope (e.g. another workspace than the
@@ -214,6 +249,21 @@ class CorePort(ABC):
     def set_status(self, address: str, pane_id: str, state: str, app: str) -> None:
         """Push a new Inbox status to a running mirror (over its control channel)."""
         raise NotImplementedError
+
+    # ---- laptop view: what the agent's size follows ----
+    def set_view(self, address: str, pane_id: str, tui_size: Optional[Size],
+                 focus: Optional[str]) -> None:
+        """Tell a running mirror the TUI pane's inner size and which laptop screen is in front
+        (either may be None: unchanged). The mirror then chooses the agent's size."""
+        raise NotImplementedError
+
+    def relayout_grace(self, address: str, pane_id: str, seconds: float) -> None:
+        """Tell a mirror that size changes in the next `seconds` are the desktop app
+        launching (not the phone). Default no-op."""
+
+    def expect_app(self, address: str, pane_id: str, expected: bool) -> None:
+        """Tell a mirror that the desktop app still has to resize it (the bridge changed its
+        Space), which a covered app does only once uncovered; False: the app quit. Default no-op."""
 
     # ---- documents (ticket 11: app Spaces live in the `herdr-app` doc) ----
     def doc_get(self, name: str):

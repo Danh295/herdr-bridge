@@ -14,9 +14,14 @@ findings) before working. Local, untracked notes (not in the public repo): the c
 - One **bridge** per herdr session, started detached by a herdr plugin `[[startup]]` hook, bound to
   that session's `HERDR_SOCKET_PATH`; Python 3 stdlib only (ADR 0002).
 - Per **agent pane**: one **mirror** (hc terminal running `herdr agent attach <pane>`, announcing its
-  **Inbox status** via OSC 7501) and one **anchor** (an `hc attach` viewer in a pty sized to the pane's
-  inner size, resized on herdr `layout.updated`).
-- The phone resizes the agent while the app is open; accepted (ADR 0001).
+  **Inbox status** via OSC 7501). Only without laptop focus detection (not macOS) also one **anchor**
+  (an `hc attach` viewer in a pty sized to the pane's inner size, resized on herdr `layout.updated`).
+- The mirror program chooses the agent's size: the TUI pane's while anything but Herdr.app is in
+  front, the desktop app's while it is, and an unexplained size (the phone) while it's there. The
+  bridge tells it the TUI size and the focus over the control socket (ADR 0003, superseding the
+  desktop part of ADR 0001).
+- While Herdr.app runs, bridge Spaces keep the app's arrangement; a TUI opened then takes the
+  app's split ratios (`arrange.py`); on app quit the TUI's arrangement is written back.
 - Bridge logic talks to the world only through a herdr port and a core port.
 - One app **Space** per herdr workspace, kept in the hc doc `herdr-app` by read-modify-write; the
   bridge only changes Spaces it owns.
@@ -27,7 +32,8 @@ findings) before working. Local, untracked notes (not in the public repo): the c
   for its whole life and logs to `<state>/<session>.log`.
 - `herdr_bridge/`: `bridge.py` (logic), `ports.py` (port interfaces + events), `herdr_adapter.py` /
   `core_adapter.py` (real ports), `mirror.py` (the mirror program), `anchor.py`, `control.py`
-  (per-mirror status socket), `spaces.py`, `naming.py`, `launch.py`.
+  (per-mirror status/view socket), `focus.py` (frontmost app, app running, TUI clients),
+  `arrange.py` (app proportions -> herdr splits), `spaces.py`, `naming.py`, `launch.py`.
 - State dir: `$HERDR_PLUGIN_STATE_DIR` (`~/.local/state/herdr/plugins/herdr-bridge` under the plugin),
   else `~/.local/state/herdr-bridge`.
 
