@@ -178,6 +178,16 @@ class AppOpen(unittest.TestCase):
         bridge.handle(PanePresent(BOTTOM))  # splits p2's pane; p1's stays as it is
         self.assertEqual({a for a, _ in core.expected}, {"t2", "t3"})
 
+    def test_a_mirror_moved_to_another_space_waits_for_the_app(self):
+        from herdr_bridge.ports import AppPresence
+        core = FakeCore()
+        bridge = Bridge(FakeHerdr(), core)
+        bridge.handle(AppPresence(True))
+        bridge.handle(PanePresent(LEFT))
+        core.expected.clear()
+        bridge.handle(PanePresent(dataclasses.replace(LEFT, workspace_id="w2")))
+        self.assertEqual(core.expected, [("t1", True)])  # alone in both: the same share of each
+
 
 if __name__ == "__main__":
     unittest.main()

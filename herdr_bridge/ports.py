@@ -258,8 +258,8 @@ class CorePort(ABC):
         raise NotImplementedError
 
     def relayout_grace(self, address: str, pane_id: str, seconds: float) -> None:
-        """Tell a mirror that size changes in the next `seconds` are the desktop app re-laying
-        out a Space the bridge changed (not the phone). Default no-op."""
+        """Tell a mirror that size changes in the next `seconds` are the desktop app
+        launching (not the phone). Default no-op."""
 
     def expect_app(self, address: str, pane_id: str, expected: bool) -> None:
         """Tell a mirror that the desktop app still has to resize it (the bridge changed its

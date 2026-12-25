@@ -121,8 +121,8 @@ class SizePolicy:
       - TUI in front: keep the TUI pane's size, unless the outer size changes to one that is
         neither the TUI's nor the desktop app's last known size: that is taken to be the phone,
         and followed until the outer size comes back or the laptop focus changes. Changes in the
-        first ATTACH_GRACE seconds, and in a grace the bridge opens (the desktop app launching
-        or re-laying out a Space), are the desktop app's. So is the next unexplained one, however
+        first ATTACH_GRACE seconds, and in a grace the bridge opens (the desktop app
+        launching), are the desktop app's. So is the next unexplained one, however
         late, while the bridge says the app still has to catch up (expect_app).
     The desktop app's sizes are remembered as a short list, so a phone attached while the app was
     in front, once gone, leaves the app's own size still known.
@@ -195,21 +195,27 @@ class SizePolicy:
         self.app_expected = expected
         if not expected:
             self._forget_assumed()
+        elif self._take_back_late_phone():  # the app was quicker than this message
+            self.assumed.append(self.outer)
+            self._caught_up(self.outer)
 
     def _forget_assumed(self) -> None:
         self.app_sizes = [s for s in self.app_sizes if s not in self.assumed]
         self.assumed = []
 
     def open_grace(self, seconds: float) -> None:
-        """Size changes in the next `seconds` are the desktop app's (it is launching, or
-        re-laying out a Space the bridge just changed), not the phone's; so is a "phone" seen in
-        the LATE_GRACE seconds before."""
-        now = self.clock()
-        if self.phone and self.phone_since is not None and now - self.phone_since <= LATE_GRACE:
-            self._app_size(self.outer)
-            self._set_phone(False)
-        until = now + seconds
+        """Size changes in the next `seconds` are the desktop app's (it is launching, or catching
+        up), not the phone's; so is a "phone" seen in the LATE_GRACE seconds before."""
+        self._take_back_late_phone()
+        until = self.clock() + seconds
         self.grace_until = until if self.grace_until is None else max(self.grace_until, until)
+
+    def _take_back_late_phone(self) -> bool:
+        if not self.phone or self.clock() - self.phone_since > LATE_GRACE:
+            return False
+        self._app_size(self.outer)
+        self._set_phone(False)
+        return True
 
     def on_view(self, tui=None, focus=None) -> None:
         if self.grace_until is None:

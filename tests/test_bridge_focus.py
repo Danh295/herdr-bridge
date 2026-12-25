@@ -81,13 +81,11 @@ class WithFocusDetection(unittest.TestCase):
         self.assertEqual(core.anchors, {})
         self.assertEqual(core.views["t1"][-1], (Size(60, 30), None))
 
-    def test_a_space_write_while_the_app_runs_opens_the_relayout_grace(self):
+    def test_a_space_write_opens_no_grace_that_could_take_an_open_phone_for_the_app(self):
         from herdr_bridge.ports import AppPresence
-        bridge, core = self.run_bridge([FocusChanged("tui"), AppPresence(True), pane("w1:p1"),
-                                        pane("w1:p2")])
-        self.assertIn(("t1", 4.0), core.graces)  # p2's block was added: p1 is re-laid out
-        _, closed = self.run_bridge([FocusChanged("tui"), pane("w1:p1"), pane("w1:p2")])
-        self.assertEqual(closed.graces, [])  # app not running: nobody re-lays out
+        other = AgentPane("w2:p1", "Other", "claude", "idle", Size(80, 40))
+        _, core = self.run_bridge([FocusChanged("tui"), AppPresence(True), pane(), other])
+        self.assertEqual(core.graces, [])
 
     def test_only_mirrors_whose_space_changed_wait_for_the_app_to_catch_up(self):
         from herdr_bridge.ports import AppPresence

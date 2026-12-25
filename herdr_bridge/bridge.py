@@ -26,9 +26,6 @@ log = logging.getLogger("herdr_bridge")
 ANCHOR_QUICK_DEATH = 10.0
 ANCHOR_MAX_QUICK_DEATHS = 5
 
-# After the bridge changes a Space while the desktop app runs, the app re-lays it out and resizes
-# its mirrors' viewers; for this long such size changes are not taken for the phone.
-RELAYOUT_GRACE = 4.0
 # Seconds after the bridge notices the desktop app launching in which its windows attaching to
 # mirrors are not taken for the phone (the mirror also forgives the few seconds before).
 APP_LAUNCH_GRACE = 8.0
@@ -369,9 +366,7 @@ class Bridge:
         self.spaces.sync(list(by_ws.values()),
                          prune=self._spaces_ready if prune is None else prune,
                          keep=self.app_open)
-        if self.app_open and self.spaces.wrote:
-            self._open_grace(RELAYOUT_GRACE, "the app re-layout")
-            # A covered app re-lays them out only once uncovered, long after that grace.
+        if self.app_open:  # it will resize these; a covered app only once uncovered
             self._expect_app(True, [
                 t for t in self.tracked.values() if t.address in self.spaces.resized])
 

@@ -283,6 +283,17 @@ class SizePolicyTest(unittest.TestCase):
         p.on_outer(PHONE)
         self.assertEqual(p.target(), PHONE)
 
+    def test_an_app_resize_that_beat_the_message_is_the_one_expected(self):
+        clock = Clock()
+        p = policy(APP, focus="tui", clock=clock)
+        p.on_outer((60, 15))  # the app was quicker than the bridge's message
+        clock.now += 0.2
+        p.expect_app(True)
+        self.assertEqual(p.target(), TUI)
+        clock.now += 60
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
 
 if __name__ == "__main__":
     unittest.main()

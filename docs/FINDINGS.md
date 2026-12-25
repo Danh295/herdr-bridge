@@ -240,3 +240,5 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
 - Real phone through iPhone Mirroring, on a throwaway agent with the TUI in front: opening it took the agent from 180x50 to 67x64, then 67x48 (both followed); closing the app from the App Switcher gave it 180x50 back at once. CONFIRMED.
 - Going back to the Inbox (30 s) or to the Home Screen (50 s) did not give the size back: the app stays attached. CONFIRMED.
 - Not checked: the on-screen keyboard, which mirroring doesn't show. A stand-in viewer changing size while open is followed. CONFIRMED.
+- Codex review: every Space write gave all mirrors a 4 s grace, so an agent starting in any workspace could take a just-opened phone (or one whose keyboard opened then) for the app. That grace is gone; only mirrors whose own block changed expect the app. CONFIRMED (unit tests).
+- Known, not fixed, already so in v0.1.1: a mirror dragged to a second tab of its Space in the app is added to the main tab again, and its copy stays in the second tab after the pane closes. CONFIRMED (reproduced with fakes; whether the app offers that drag is not checked).
