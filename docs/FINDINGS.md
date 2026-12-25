@@ -235,3 +235,8 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
 - With its window covered by the terminal, Herdr.app attached and resized nothing in the 22 s watched, for a pane added to the Space it was showing. In front, it follows within about a second. CONFIRMED (throwaway workspace).
 - GUESS: it catches up when uncovered, past every grace window, and the mirrors took that for the phone. Fixed by expecting the app's next size however late (ADR 0003).
 - `hc schema` has nothing that names or lists a terminal's viewers. CONFIRMED (0.1.23).
+
+## 2026-12-25: Phone check of size follows focus
+- Real phone through iPhone Mirroring, on a throwaway agent with the TUI in front: opening it took the agent from 180x50 to 67x64, then 67x48 (both followed); closing the app from the App Switcher gave it 180x50 back at once. CONFIRMED.
+- Going back to the Inbox (30 s) or to the Home Screen (50 s) did not give the size back: the app stays attached. CONFIRMED.
+- Not checked: the on-screen keyboard, which mirroring doesn't show. A stand-in viewer changing size while open is followed. CONFIRMED.
