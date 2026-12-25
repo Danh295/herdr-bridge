@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .arrange import app_boxes
 from .control import state_dir
 from .ports import DocConflict
 
@@ -356,11 +357,19 @@ def _update(existing: dict, wanted: dict, keep: bool = False, blocks=None) -> di
     return updated
 
 
-def _arrangements(value) -> dict:
-    """Space id -> the block trees of its tabs (what the app lays out)."""
+def _block_sizes(value) -> dict:
+    """Terminal address -> its block's (width, height) as shares of its Space's tab."""
+    sizes = {}
     spaces = value.get("spaces") if isinstance(value, dict) else None
-    return {sp.get("id"): [t.get("root") for t in sp.get("tabs", []) if isinstance(t, dict)]
-            for sp in spaces or [] if isinstance(sp, dict)}
+    for sp in spaces or []:
+        for tab in (sp.get("tabs") or []) if isinstance(sp, dict) else []:
+            root = tab.get("root") if isinstance(tab, dict) else None
+            boxes = app_boxes(root)
+            for bid, block in _leaves(root).items():
+                if _is_terminal(block) and bid in boxes:
+                    x0, y0, x1, y1 = boxes[bid]
+                    sizes[block["content"]["terminal"]] = (round(x1 - x0, 3), round(y1 - y0, 3))
+    return sizes
 
 
 class SpaceSync:
@@ -375,7 +384,7 @@ class SpaceSync:
         self.state_name = f"spaces-{session}{suffix}.json"
         self._warned_shape = False
         self.wrote = False  # the last sync() changed the doc
-        self.rearranged = set()  # ids of the Spaces whose blocks or sizes it changed
+        self.resized = set()  # addresses of the terminals it added, or whose block it resized
         self._addresses = set()  # every mirror address this bridge put in a Space
 
     @property
@@ -436,7 +445,7 @@ class SpaceSync:
         `keep`: Spaces that exist keep the app's arrangement (only blocks are added/removed).
         Retried on a version conflict. True if the doc is as wanted; never raises."""
         self.wrote = False
-        self.rearranged = set()
+        self.resized = set()
         desired = desired_spaces(self.session, workspaces)
         owned = self.owned_ids()
         if not desired and not owned:
@@ -458,8 +467,9 @@ class SpaceSync:
                 if new != (value if value is not None else {}):
                     self.core.doc_set(DOC, new, version)
                     self.wrote = True
-                    before, after = _arrangements(value), _arrangements(new)
-                    self.rearranged = {i for i in desired if before.get(i) != after.get(i)}
+                    before = _block_sizes(value)
+                    self.resized = {address for address, size in _block_sizes(new).items()
+                                    if before.get(address) != size}
                     log.info("spaces: wrote %s at version %s (%d bridge spaces)", DOC, version,
                              len(desired))
             except DocConflict:

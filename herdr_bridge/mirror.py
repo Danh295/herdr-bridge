@@ -172,7 +172,7 @@ class SizePolicy:
                 if not self.phone:  # else it is the phone leaving, which says nothing of the app
                     self._caught_up(outer)
                 self._set_phone(False)
-            elif self.app_expected:
+            elif self.app_expected and not self.phone:  # an open phone may resize itself
                 self._app_size(outer)
                 self.assumed.append(outer)
                 self._set_phone(False)
@@ -193,6 +193,12 @@ class SizePolicy:
         whose window is covered pauses and does so only once uncovered, however much later: until
         then the next unexplained size is the app's, not the phone's. False: the app quit."""
         self.app_expected = expected
+        if not expected:
+            self._forget_assumed()
+
+    def _forget_assumed(self) -> None:
+        self.app_sizes = [s for s in self.app_sizes if s not in self.assumed]
+        self.assumed = []
 
     def open_grace(self, seconds: float) -> None:
         """Size changes in the next `seconds` are the desktop app's (it is launching, or
@@ -215,10 +221,11 @@ class SizePolicy:
             if self.focus == "app":
                 self.app_expected = False  # it was in front, so it has caught up
             self.focus = focus
+            if focus == "app" and not self.phone:
+                self._forget_assumed()  # its real size shows now; that may have been the phone's
             self._set_phone(False)
-            if focus == "app":  # its real size shows now; an assumed one may have been the phone's
-                self.app_sizes = [s for s in self.app_sizes if s not in self.assumed]
-                self.assumed = []
+            if first and not self._known(self.outer):
+                self._caught_up(self.outer)
             if focus == "app" or (first and not self._known(self.outer)):
                 # Whatever viewer sized the terminal before the bridge spoke is taken to be the
                 # desktop app (its windows stay attached), not the phone.

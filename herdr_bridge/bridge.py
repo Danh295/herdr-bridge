@@ -373,9 +373,7 @@ class Bridge:
             self._open_grace(RELAYOUT_GRACE, "the app re-layout")
             # A covered app re-lays them out only once uncovered, long after that grace.
             self._expect_app(True, [
-                t for t in self.tracked.values()
-                if space_id(self.herdr.session, t.workspace_id or t.workspace_label)
-                in self.spaces.rearranged])
+                t for t in self.tracked.values() if t.address in self.spaces.resized])
 
     def _expect_app(self, expected, mirrors):
         for tracked in mirrors:
@@ -443,6 +441,8 @@ class Bridge:
         self._push_status(tracked, inbox_state(pane.status))
         self._start_anchor(tracked)
         self._push_view(tracked)
+        if self.focus_watcher is not None and not self.app_open:
+            self._expect_app(False, [tracked])  # the app may have quit while no bridge ran
         self._sync_spaces()
         log.info("adopted mirror %s (%s) for pane %s", keep.name, keep.address, pane.pane_id)
         return True

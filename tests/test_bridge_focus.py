@@ -98,6 +98,12 @@ class WithFocusDetection(unittest.TestCase):
         _, early = self.run_bridge([AppPresence(True), pane()])
         self.assertEqual(early.expected, [("t1", True)])  # also before any focus is known
 
+    def test_a_mirror_adopted_with_the_app_closed_waits_for_nothing(self):
+        core = AnchorFakeCore()
+        core.leftovers = [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "2")]
+        play(Bridge(FakeHerdr([pane()]), core, focus_watcher=StubWatcher(running=False)))
+        self.assertEqual(core.expected, [("t9", False)])
+
     def test_the_app_quitting_ends_the_wait(self):
         from herdr_bridge.ports import AppPresence
         _, core = self.run_bridge([FocusChanged("tui"), AppPresence(True), pane(),

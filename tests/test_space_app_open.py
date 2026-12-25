@@ -166,6 +166,18 @@ class AppOpen(unittest.TestCase):
         self.bridge.handle(PaneClosed(TOP.pane_id))
         self.assertEqual(shape(self.root()), ("row", ["t1"]))
 
+    def test_only_mirrors_whose_own_pane_changed_size_wait_for_the_app(self):
+        from herdr_bridge.ports import AppPresence
+        core = FakeCore()
+        bridge = Bridge(FakeHerdr(), core)
+        bridge.handle(AppPresence(True))
+        bridge.handle(PanePresent(LEFT))
+        bridge.handle(PanePresent(pane("w1:p2", 60, 0, 120, 48)))
+        core.expected.clear()
+        bridge.handle(PanePresent(TOP))
+        bridge.handle(PanePresent(BOTTOM))  # splits p2's pane; p1's stays as it is
+        self.assertEqual({a for a, _ in core.expected}, {"t2", "t3"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -245,6 +245,44 @@ class SizePolicyTest(unittest.TestCase):
         p.on_outer(PHONE)
         self.assertEqual(p.target(), PHONE)
 
+    def test_an_open_phone_changing_size_is_still_the_phone(self):
+        clock = Clock()
+        p = policy(APP, focus="tui", clock=clock)
+        p.on_outer(PHONE)
+        clock.now += 60
+        p.expect_app(True)
+        p.on_outer((45, 30))  # its keyboard opens
+        self.assertEqual(p.target(), (45, 30))
+
+    def test_a_phone_mistaken_for_the_app_is_forgotten_when_the_app_quits(self):
+        p, clock = self.owed()
+        p.on_outer(PHONE)
+        p.on_outer(HEADLESS)
+        p.expect_app(False)
+        clock.now += 60
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
+    def test_the_apps_caught_up_size_survives_a_phone_open_as_it_comes_forward(self):
+        p, clock = self.owed()
+        p.on_outer((30, 41))
+        clock.now += 60
+        p.on_outer(PHONE)
+        p.on_view(focus="app")
+        p.on_view(focus="tui")
+        p.on_outer((30, 41))
+        self.assertEqual(p.target(), TUI)
+
+    def test_an_app_that_caught_up_before_the_focus_was_known_counts(self):
+        clock = Clock()
+        p = SizePolicy(TUI, clock)
+        p.expect_app(True)
+        p.on_outer((30, 41))
+        p.on_view(TUI, "tui")
+        clock.now += 60
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
 
 if __name__ == "__main__":
     unittest.main()
