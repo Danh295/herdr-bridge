@@ -43,7 +43,7 @@ findings) before working. Local, untracked notes (not in the public repo): the c
   panes). Kill a stray bridge by PID (its process shows as `Python`).
 
 ## Hard-won facts (CONFIRMED in docs/resize-spike-results.md)
-- hc terminals without an OSC 7501 status are invisible in the phone app.
+- hc terminals without an OSC 7501 status are not in the phone's Inbox; one that a Space block points at is still listed in that Space (phone-checked 2026-12-14).
 - When the last viewer detaches, an hc terminal falls back to 200x120, not its `terminal.run` size.
 - `hc connect` is newline-delimited JSON-RPC; `terminal.attach` needs framed mode, so use `hc attach`
   in a pty instead.
