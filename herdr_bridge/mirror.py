@@ -101,6 +101,10 @@ ATTACH_GRACE = 5.0
 # desktop app launching only on its next poll, after the app may already have attached.
 LATE_GRACE = 4.0
 
+# Once a covered desktop app starts catching up (see SizePolicy.expect_app), its further size changes
+# for this long are part of the same catch-up.
+CATCH_UP_GRACE = 4.0
+
 # How many of the desktop app's sizes are remembered (its windows and zoom levels).
 APP_SIZES = 4
 
@@ -118,7 +122,8 @@ class SizePolicy:
         neither the TUI's nor the desktop app's last known size: that is taken to be the phone,
         and followed until the outer size comes back or the laptop focus changes. Changes in the
         first ATTACH_GRACE seconds, and in a grace the bridge opens (the desktop app launching
-        or re-laying out a Space), are the desktop app's.
+        or re-laying out a Space), are the desktop app's. So is the next unexplained one, however
+        late, while the bridge says the app still has to catch up (expect_app).
     The desktop app's sizes are remembered as a short list, so a phone attached while the app was
     in front, once gone, leaves the app's own size still known.
     Sizes are (cols, rows) tuples."""
@@ -133,6 +138,8 @@ class SizePolicy:
         self.app_sizes = []    # outer sizes seen from the desktop app, most recent last
         self.phone = False
         self.phone_since = None
+        self.app_expected = False  # the app still has to resize this terminal (expect_app)
+        self.assumed = []          # sizes taken for the app's only because it was expected
 
     def _known(self, size) -> bool:
         return size in (self.tui, HEADLESS) or size in self.app_sizes
@@ -160,11 +167,32 @@ class SizePolicy:
             if self.grace_until is not None and self.clock() < self.grace_until:
                 self._app_size(outer)
                 self._set_phone(False)
+                self._caught_up(outer)
             elif self._known(outer):
+                if not self.phone:  # else it is the phone leaving, which says nothing of the app
+                    self._caught_up(outer)
                 self._set_phone(False)
+            elif self.app_expected:
+                self._app_size(outer)
+                self.assumed.append(outer)
+                self._set_phone(False)
+                self._caught_up(outer)
             else:
                 self._set_phone(True)
                 self.phone_since = self.clock()  # the latest unexplained size, for a late grace
+
+    def _caught_up(self, outer) -> None:
+        """The app sized this terminal: it is no longer expected, bar the rest of this catch-up."""
+        if not self.app_expected or outer in (self.tui, HEADLESS):
+            return
+        self.app_expected = False
+        self.open_grace(CATCH_UP_GRACE)
+
+    def expect_app(self, expected: bool) -> None:
+        """The bridge changed this terminal's Space, so the desktop app will resize it. An app
+        whose window is covered pauses and does so only once uncovered, however much later: until
+        then the next unexplained size is the app's, not the phone's. False: the app quit."""
+        self.app_expected = expected
 
     def open_grace(self, seconds: float) -> None:
         """Size changes in the next `seconds` are the desktop app's (it is launching, or
@@ -184,8 +212,13 @@ class SizePolicy:
             self.tui = tui
         if focus in ("tui", "app") and focus != self.focus:
             first = self.focus is None
+            if self.focus == "app":
+                self.app_expected = False  # it was in front, so it has caught up
             self.focus = focus
             self._set_phone(False)
+            if focus == "app":  # its real size shows now; an assumed one may have been the phone's
+                self.app_sizes = [s for s in self.app_sizes if s not in self.assumed]
+                self.assumed = []
             if focus == "app" or (first and not self._known(self.outer)):
                 # Whatever viewer sized the terminal before the bridge spoke is taken to be the
                 # desktop app (its windows stay attached), not the phone.
@@ -381,6 +414,8 @@ def run(argv_inner, env, state, app, control=None) -> int:
                         if "tui_size" in msg or "focus" in msg:
                             policy.on_view(_parse_size(msg.get("tui_size")), msg.get("focus"))
                             apply_size()
+                        if "expect_app" in msg:
+                            policy.expect_app(bool(msg["expect_app"]))
                         if "grace" in msg:
                             policy.open_grace(min(30.0, max(0.0, float(msg["grace"]))))
                             apply_size()  # it may take back a size taken for the phone

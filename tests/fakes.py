@@ -46,6 +46,7 @@ class FakeCore(CorePort):
         self.statuses = {}
         self.views = {}
         self.graces = []
+        self.expected = []           # (address, expected) of every expect_app
         self.removed = []            # addresses passed to remove_mirror, in order
         self.leftovers = []          # MirrorInfo found at start that this fake didn't create
         self.leftover_sessions = {}  # address -> session, for leftovers of other sessions
@@ -103,6 +104,9 @@ class FakeCore(CorePort):
 
     def relayout_grace(self, address, pane_id, seconds):
         self.graces.append((address, seconds))
+
+    def expect_app(self, address, pane_id, expected):
+        self.expected.append((address, expected))
 
     # views: address -> list of (tui_size, focus) pushed
     def set_view(self, address, pane_id, tui_size, focus):

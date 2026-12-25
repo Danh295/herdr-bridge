@@ -5,7 +5,8 @@ Each mirror program listens on a Unix stream socket and accepts newline-delimite
 between proxied output chunks; `{"tui_size": {"cols": c, "rows": r}, "focus": "tui"|"app"}`
 (either key alone is fine) tells it the TUI pane's size and which laptop screen is in front, from
 which it chooses the agent's size (mirror.SizePolicy); `{"grace": seconds}` says size changes
-in that time are the desktop app re-laying out a Space, not the phone. Older mirrors ignore messages without
+in that time are the desktop app re-laying out a Space, not the phone; `{"expect_app": true}` says
+the same of the next unexplained size, however late (false: no longer). Older mirrors ignore messages without
 `state`. The socket path is derived from (herdr socket, pane id), so the
 bridge can reach a mirror without storing anything.
 

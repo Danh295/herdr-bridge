@@ -89,6 +89,23 @@ class WithFocusDetection(unittest.TestCase):
         _, closed = self.run_bridge([FocusChanged("tui"), pane("w1:p1"), pane("w1:p2")])
         self.assertEqual(closed.graces, [])  # app not running: nobody re-lays out
 
+    def test_only_mirrors_whose_space_changed_wait_for_the_app_to_catch_up(self):
+        from herdr_bridge.ports import AppPresence
+        other = AgentPane("w2:p1", "Other", "claude", "idle", Size(80, 40))
+        _, core = self.run_bridge([FocusChanged("tui"), pane("w1:p1"), other, AppPresence(True),
+                                   pane("w1:p2")])
+        self.assertEqual(core.expected, [("t1", True), ("t3", True)])
+        _, early = self.run_bridge([AppPresence(True), pane()])
+        self.assertEqual(early.expected, [("t1", True)])  # also before any focus is known
+
+    def test_the_app_quitting_ends_the_wait(self):
+        from herdr_bridge.ports import AppPresence
+        _, core = self.run_bridge([FocusChanged("tui"), AppPresence(True), pane(),
+                                   AppPresence(False)])
+        self.assertEqual(core.expected, [("t1", True), ("t1", False)])
+        _, closed = self.run_bridge([FocusChanged("tui"), pane()])
+        self.assertEqual(closed.expected, [])
+
     def test_the_app_launching_opens_a_grace_on_every_mirror(self):
         from herdr_bridge.ports import AppPresence
         _, core = self.run_bridge([FocusChanged("tui"), pane("w1:p1"), pane("w1:p2"),

@@ -297,6 +297,18 @@ class MirrorProgram(unittest.TestCase):
         m.resize(60, 15)  # the app re-lays out
         self.assertFalse(m.pump(lambda o: b"size=15 60" in o, timeout=1.5))
 
+    def test_a_mirror_told_to_expect_the_app_takes_a_late_resize_for_it(self):
+        path = self.sock()
+        m = MirrorProcess(self, cols=104, rows=13, control=path,
+                          env={"HERDR_BRIDGE_ATTACH_GRACE": "0.3"})
+        m.pump(lambda o: b"size=13 104" in o)
+        send_message(path, view_message((121, 22), "tui"))
+        self.assertTrue(m.pump(lambda o: b"size=22 121" in o))
+        send_message(path, {"expect_app": True})
+        time.sleep(0.5)  # past the attach grace
+        m.resize(60, 15)  # the covered app catches up
+        self.assertFalse(m.pump(lambda o: b"size=15 60" in o, timeout=1.5))
+
     def test_a_late_grace_gives_the_agent_back_the_tui_size(self):
         path = self.sock()
         m = MirrorProcess(self, cols=104, rows=13, control=path,

@@ -356,6 +356,13 @@ def _update(existing: dict, wanted: dict, keep: bool = False, blocks=None) -> di
     return updated
 
 
+def _arrangements(value) -> dict:
+    """Space id -> the block trees of its tabs (what the app lays out)."""
+    spaces = value.get("spaces") if isinstance(value, dict) else None
+    return {sp.get("id"): [t.get("root") for t in sp.get("tabs", []) if isinstance(t, dict)]
+            for sp in spaces or [] if isinstance(sp, dict)}
+
+
 class SpaceSync:
     """Keeps the bridge's Spaces in the `herdr-app` doc in step with `sync(workspaces)`."""
 
@@ -368,6 +375,7 @@ class SpaceSync:
         self.state_name = f"spaces-{session}{suffix}.json"
         self._warned_shape = False
         self.wrote = False  # the last sync() changed the doc
+        self.rearranged = set()  # ids of the Spaces whose blocks or sizes it changed
         self._addresses = set()  # every mirror address this bridge put in a Space
 
     @property
@@ -428,6 +436,7 @@ class SpaceSync:
         `keep`: Spaces that exist keep the app's arrangement (only blocks are added/removed).
         Retried on a version conflict. True if the doc is as wanted; never raises."""
         self.wrote = False
+        self.rearranged = set()
         desired = desired_spaces(self.session, workspaces)
         owned = self.owned_ids()
         if not desired and not owned:
@@ -449,6 +458,8 @@ class SpaceSync:
                 if new != (value if value is not None else {}):
                     self.core.doc_set(DOC, new, version)
                     self.wrote = True
+                    before, after = _arrangements(value), _arrangements(new)
+                    self.rearranged = {i for i in desired if before.get(i) != after.get(i)}
                     log.info("spaces: wrote %s at version %s (%d bridge spaces)", DOC, version,
                              len(desired))
             except DocConflict:

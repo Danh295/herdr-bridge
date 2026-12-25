@@ -165,6 +165,86 @@ class SizePolicyTest(unittest.TestCase):
         self.assertEqual(len(p.app_sizes), 4)
         self.assertNotIn(APP, p.app_sizes)
 
+    # ---- the app pauses while covered and resizes whenever it is next uncovered ----
+
+    def owed(self, outer=APP):
+        """TUI in front, the app behind it still has to catch up, long past every grace."""
+        clock = Clock()
+        p = policy(outer, focus="tui", clock=clock)
+        p.expect_app(True)
+        clock.now += 600
+        return p, clock
+
+    def test_the_covered_app_catching_up_late_is_not_the_phone(self):
+        p, clock = self.owed(HEADLESS)
+        p.on_outer((30, 41))
+        self.assertEqual(p.target(), TUI)
+        clock.now += 1
+        p.on_outer((34, 41))  # the same catch-up, settling
+        self.assertEqual(p.target(), TUI)
+
+    def test_after_the_app_caught_up_the_phone_is_followed_again(self):
+        p, clock = self.owed()
+        p.on_outer((30, 41))
+        clock.now += 60
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+        p.on_outer((30, 41))
+        self.assertEqual(p.target(), TUI)
+
+    def test_the_app_catching_up_at_a_size_it_had_before_counts(self):
+        p, clock = self.owed(HEADLESS)
+        p.app_sizes = [APP]
+        p.on_outer(APP)
+        clock.now += 60
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
+    def test_sizes_that_are_not_the_apps_do_not_count_as_catching_up(self):
+        p, clock = self.owed()
+        p.on_outer(HEADLESS)
+        p.on_outer(TUI)
+        clock.now += 60
+        p.on_outer((30, 41))
+        self.assertEqual(p.target(), TUI)
+
+    def test_a_phone_leaving_is_not_the_app_catching_up(self):
+        clock = Clock()
+        p = policy(APP, focus="tui", clock=clock)
+        p.on_outer(PHONE)
+        clock.now += 60
+        p.expect_app(True)
+        self.assertEqual(p.target(), PHONE)  # still open
+        p.on_outer(APP)  # back to the size the app had before
+        clock.now += 60
+        p.on_outer((30, 41))  # only now does the app catch up
+        self.assertEqual(p.target(), TUI)
+
+    def test_bringing_the_app_forward_clears_a_phone_mistaken_for_it(self):
+        p, clock = self.owed()
+        p.on_outer(PHONE)  # opened before the app caught up: the known trade-off
+        self.assertEqual(p.target(), TUI)
+        p.on_outer(APP)
+        p.on_view(focus="app")
+        p.on_view(focus="tui")
+        clock.now += 60
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
+    def test_an_app_that_was_in_front_has_caught_up(self):
+        p, clock = self.owed()
+        p.on_view(focus="app")
+        p.on_view(focus="tui")
+        clock.now += 60
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
+    def test_an_app_that_quit_owes_nothing(self):
+        p, clock = self.owed()
+        p.expect_app(False)
+        p.on_outer(PHONE)
+        self.assertEqual(p.target(), PHONE)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -229,3 +229,9 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
 - The app gives a pane to every live terminal labelled `herdr.space`/`herdr.tab` (block id `adopt:p:<terminal>`), halving the last pane to make room. The bridge removed every terminal block that wasn't its mirror, so each sync cost a halving: weights reached 1e-15. CONFIRMED (weights in the live doc halved between two readings; two doc versions per bridge write).
 - The app's other block ids are `p` + 32 hex, like the bridge's, so ids can't tell them apart. CONFIRMED. The bridge now records the blocks it made in `spaces-<session>.json`.
 - With the app open, mirrors were appended to the root one by one, so a bridge restart flattened every Space to a row. CONFIRMED (test, and the 2026-12-17 restart log). They now go where the TUI has them unless the app's arrangement differs.
+
+### The app resizes late when its window is covered
+- Symptom: after a bridge restart, three TUI panes stayed about 30 columns wide (the app's sizes) until Herdr.app had been in front once.
+- With its window covered by the terminal, Herdr.app attached and resized nothing in the 22 s watched, for a pane added to the Space it was showing. In front, it follows within about a second. CONFIRMED (throwaway workspace).
+- GUESS: it catches up when uncovered, past every grace window, and the mirrors took that for the phone. Fixed by expecting the app's next size however late (ADR 0003).
+- `hc schema` has nothing that names or lists a terminal's viewers. CONFIRMED (0.1.23).

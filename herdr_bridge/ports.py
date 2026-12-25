@@ -261,6 +261,10 @@ class CorePort(ABC):
         """Tell a mirror that size changes in the next `seconds` are the desktop app re-laying
         out a Space the bridge changed (not the phone). Default no-op."""
 
+    def expect_app(self, address: str, pane_id: str, expected: bool) -> None:
+        """Tell a mirror that the desktop app still has to resize it (the bridge changed its
+        Space), which a covered app does only once uncovered; False: the app quit. Default no-op."""
+
     # ---- documents (ticket 11: app Spaces live in the `herdr-app` doc) ----
     def doc_get(self, name: str):
         """Return `(version, value)` of an hc document; value None (and its version) if absent."""

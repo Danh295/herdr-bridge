@@ -211,6 +211,7 @@ class Bridge:
         if open_:
             self._open_grace(APP_LAUNCH_GRACE, "the app launching")
         else:
+            self._expect_app(False, list(self.tracked.values()))
             self._sync_spaces()  # the next launch shows the TUI's arrangement
 
     def _tui_presence(self, open_):
@@ -370,6 +371,18 @@ class Bridge:
                          keep=self.app_open)
         if self.app_open and self.spaces.wrote:
             self._open_grace(RELAYOUT_GRACE, "the app re-layout")
+            # A covered app re-lays them out only once uncovered, long after that grace.
+            self._expect_app(True, [
+                t for t in self.tracked.values()
+                if space_id(self.herdr.session, t.workspace_id or t.workspace_label)
+                in self.spaces.rearranged])
+
+    def _expect_app(self, expected, mirrors):
+        for tracked in mirrors:
+            try:
+                self.core.expect_app(tracked.address, tracked.pane_id, expected)
+            except Exception:
+                log.warning("could not tell mirror %s whether to expect the app", tracked.address)
 
     def _open_grace(self, seconds, why):
         """Tell every mirror that size changes in the next `seconds` are the desktop app's."""
