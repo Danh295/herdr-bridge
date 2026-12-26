@@ -240,9 +240,9 @@ class SizePolicy:
             self._set_phone(False)
 
     def target(self):
-        if self.tui is None or self.focus is None:
+        if self.tui is None:
             return self.outer
-        if self.focus == "app":
+        if self.focus != "tui":  # the app, or not known
             return self.tui if self.outer == HEADLESS else self.outer
         return self.outer if self.phone else self.tui
 

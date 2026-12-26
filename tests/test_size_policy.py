@@ -34,6 +34,10 @@ class SizePolicyTest(unittest.TestCase):
         # e.g. no focus detection on this machine: the anchors keep today's behaviour
         self.assertEqual(policy(APP, focus=None).target(), APP)
 
+    def test_without_a_focus_and_without_viewers_it_has_the_tui_size(self):
+        # e.g. focus detection never answers: nothing else would hold the TUI size
+        self.assertEqual(policy(HEADLESS, focus=None).target(), TUI)
+
     def test_tui_in_front_keeps_the_tui_size_against_the_desktop_app(self):
         p = policy(APP, focus="tui")
         self.assertEqual(p.target(), TUI)
