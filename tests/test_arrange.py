@@ -66,11 +66,20 @@ class Plan(unittest.TestCase):
         app = {"type": "column", "children": [blk("p1"), blk("p3"), blk("p2"), blk("p4")]}
         self.assertEqual(plan(LAYOUT, self.boxes(app)), [])
 
-    def test_unmirrored_panes_are_ignored_and_ratios_are_clamped(self):
-        app = {"type": "row", "children": [blk("p3", 1), {"type": "column", "size": {"weight": 99},
-                                                          "children": [blk("p2"), blk("p4")]}]}
+    def test_a_split_with_an_unmirrored_pane_beside_the_agents_is_left_alone(self):
+        # p1 is a plain shell: the app's widths leave it out, so they don't fit this split
+        app = {"type": "row", "children": [blk("p3"), {"type": "column",
+                                                       "children": [blk("p2"), blk("p4")]}]}
+        self.assertIsNone(target_ratio(LAYOUT, LAYOUT["splits"][0], self.boxes(app)))
+        self.assertIsNone(target_ratio(LAYOUT, LAYOUT["splits"][1], self.boxes(app)))
+
+    def test_an_unmirrored_pane_stacked_under_an_agent_does_not_matter(self):
+        app = {"type": "row", "children": [blk("p1"), blk("p3"), blk("p2", 6)]}  # p4: a shell
+        self.assertAlmostEqual(target_ratio(LAYOUT, LAYOUT["splits"][0], self.boxes(app)), 0.25)
+
+    def test_ratios_are_clamped(self):
+        app = {"type": "row", "children": [blk("p1"), blk("p3"), blk("p2", 99)]}
         self.assertAlmostEqual(target_ratio(LAYOUT, LAYOUT["splits"][0], self.boxes(app)), 0.1)
-        self.assertIsNone(target_ratio(LAYOUT, LAYOUT["splits"][1], self.boxes(app)))  # p1 absent
 
 
 if __name__ == "__main__":

@@ -80,15 +80,21 @@ def _sides(layout, split):
 
 def target_ratio(layout, split, boxes: dict):
     """The app's share for the split's first side, or None when the app can't say (a side has
-    no mirrored pane, or the app doesn't have the two sides apart along this axis)."""
+    no mirrored pane, or a pane beside its mirrored ones that the app doesn't show, or the app
+    doesn't have the two sides apart along this axis)."""
     if split.get("direction") not in _AXES:
         return None
-    _, _, lo, hi, _ = _AXES[split["direction"]]
+    start, extent, lo, hi, _ = _AXES[split["direction"]]
     spans = []
     for side in _sides(layout, split):
-        got = [boxes[p["pane_id"]] for p in side if p["pane_id"] in boxes]
-        if not got:
+        shown = [p["rect"] for p in side if p["pane_id"] in boxes]
+        # Each pane must lie within a mirrored one's span, or the app's share leaves it out.
+        if not shown or not all(any(
+                m[start] <= p["rect"][start]
+                and p["rect"][start] + p["rect"][extent] <= m[start] + m[extent]
+                for m in shown) for p in side):
             return None
+        got = [boxes[p["pane_id"]] for p in side if p["pane_id"] in boxes]
         spans.append((min(b[lo] for b in got), max(b[hi] for b in got)))
     (a0, a1), (b0, b1) = spans
     if a1 > b0 + 1e-6:  # not first-then-second along this axis in the app
