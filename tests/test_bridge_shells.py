@@ -89,6 +89,23 @@ class ARestartedBridgeKeepsALiveShellMirror(unittest.TestCase):
         self.assertEqual(core.statuses, {})
 
 
+class ADismissedShellMirror(unittest.TestCase):
+    def setUp(self):
+        from tests.test_bridge_dismissed import Setup
+        self.s = Setup(shell())
+        self.s.core.end_mirror("t1")  # closed from the app
+
+    def test_a_blocked_or_done_report_does_not_bring_it_back_without_status(self):
+        self.s.handle(StatusChanged("w1:p1", "blocked"), StatusChanged("w1:p1", "done"))
+        self.assertEqual(len(self.s.core.created), 1)
+        self.assertEqual(self.s.bridge.mirrors, {})
+
+    def test_its_log_does_not_promise_blocked_or_done(self):
+        with self.assertLogs("herdr_bridge", "INFO") as cm:
+            self.s.handle(PanePresent(shell()))
+        self.assertNotIn("blocked or done", "\n".join(cm.output))
+
+
 class ShellBlocksInSpaces(Case):
     def test_a_shell_pane_has_a_block_in_its_workspaces_space(self):
         self.handle(PanePresent(pane("w1:p1")), PanePresent(pane("w1:p2", agent=None, status="unknown")))

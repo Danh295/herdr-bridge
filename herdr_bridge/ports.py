@@ -204,7 +204,7 @@ class MirrorSpec:
     size: Size
     pane_id: str
     # The announced app (the herdr agent name) and initial Inbox state (one of INBOX_STATES);
-    # both None for a shell pane's mirror, which announces no status (Space only, not the Inbox).
+    # both None for a mirror made for a shell pane, which announces no status (Space only).
     app: Optional[str]
     state: Optional[str]
     terminal_id: str = ""  # the pane's herdr terminal id, which the mirror attaches to
@@ -259,8 +259,8 @@ class CorePort(ABC):
 
     # ---- Inbox status (ticket 05) ----
     def set_status(self, address: str, pane_id: str, state: str, app: str) -> None:
-        """Push a new Inbox status to a running mirror (over its control channel). Never called
-        for a shell pane's mirror."""
+        """Push a new Inbox status to a running mirror (over its status socket). Never called
+        for a mirror made for a shell pane."""
         raise NotImplementedError
 
     # ---- laptop view: what the agent's size follows ----

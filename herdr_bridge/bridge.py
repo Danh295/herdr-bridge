@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from dataclasses import dataclass
+from typing import Optional
 
 from .naming import unique_mirror_name
 from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CorePort,
@@ -42,8 +43,11 @@ class TrackedPane:
     pane_id: str
     address: str  # hc address of the mirror
     name: str
-    app: str      # the agent the mirror was made for; None: made for a shell pane (no status)
-    state: str = "idle"  # Inbox state the mirror last announced (the one the bridge knows of)
+    # The agent the mirror was made for; None: made for a shell pane, and then it never gets a
+    # status (it keeps an agent's after that agent exits, as "idle").
+    app: Optional[str]
+    # Inbox state the mirror last announced (the one the bridge knows of); None: never any
+    state: Optional[str] = "idle"
     size: Size = None            # the inner size the anchor holds (ticket 04)
     anchor_started: float = 0.0  # clock time of the last anchor start
     anchor_quick_deaths: int = 0
@@ -182,8 +186,8 @@ class Bridge:
 
     def _push_status(self, tracked, state):
         """Announce `state` on the mirror unless it already shows it. A failed push is logged and
-        not recorded, so the next change tries again. A shell pane's mirror never gets one: any
-        status would list it in the Inbox (and none can be cleared)."""
+        not recorded, so the next change tries again. A mirror made for a shell pane never gets
+        one: any status would list it in the Inbox (and none can be cleared)."""
         if tracked.app is None or state == tracked.state:
             return
         try:
@@ -276,8 +280,8 @@ class Bridge:
         # the phone shows the right name and app.
         if pane.pane_id in self.dismissed:
             if pane.agent is None or not self._maybe_revive(pane.pane_id, pane.status, pane):
-                log.info("pane %s not mirrored: its mirror was dismissed (waits for blocked or done)",
-                         pane.pane_id)
+                log.info("pane %s not mirrored: its mirror was dismissed (waits for %s)", pane.pane_id,
+                         "blocked or done" if self.dismissed[pane.pane_id].app else "a bridge restart")
                 return
         tracked = self.tracked.get(pane.pane_id)
         if tracked is not None:
@@ -560,8 +564,8 @@ class Bridge:
                                         if ended.exit_code is not None else "")
         else:
             why = "ended" + (f" ({ended.reason})" if ended.reason else "")
-        log.info("mirror %s of pane %s %s; dismissed until blocked or done", address,
-                 tracked.pane_id, why)
+        log.info("mirror %s of pane %s %s; dismissed until %s", address, tracked.pane_id, why,
+                 "blocked or done" if tracked.app else "a bridge restart")
         try:
             self.core.stop_anchor(address)  # its hc attach ends anyway; this keeps it from restarting
         except Exception:
@@ -582,6 +586,8 @@ class Bridge:
         the normal creation path); anything else leaves it dismissed. True if revived."""
         if inbox_state(herdr_status) not in ("blocked", "done"):
             return False
+        if pane is None and self.dismissed[pane_id].app is None:
+            return False  # made for a shell: no agent known to revive it as, so it waits
         dismissed = self.dismissed.pop(pane_id)
         log.info("pane %s is %s; reviving its dismissed mirror", pane_id, herdr_status)
         if pane is None:
