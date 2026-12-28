@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -122,6 +123,27 @@ class BridgeSpacesLive(SpacesCase):
         self.thread.join(20)
         self.assertEqual(self.owned_test_spaces(), [self.canary])  # only the bridge's Space went
         self.assertEqual(user_part(self.core.doc_get(DOC)[1]), self.before_user)
+
+    def test_a_shell_pane_beside_the_agent_has_a_status_less_mirror_placed_as_in_the_tui(self):
+        self.assertTrue(wait_until(lambda: self.ws.pane_id in self.bridge.mirrors, 15))
+        self.ws.split()  # a shell pane to the right of the agent
+        shell = lambda: next((p for p in self.bridge.mirrors if p != self.ws.pane_id), None)
+        self.assertTrue(wait_until(lambda: shell() is not None, 15))
+        agent_addr, shell_addr = self.bridge.mirrors[self.ws.pane_id], self.bridge.mirrors[shell()]
+        core = self.bridge.core
+        self.assertTrue(wait_until(lambda: (core.get(agent_addr).get("status") or {}).get("state")
+                                   == "idle", 10))
+        self.assertTrue(core.get(shell_addr)["name"].endswith(".shell"))
+        time.sleep(2)  # any status push (track_pane's first report, a layout re-read) lands by now
+        self.assertIsNone(core.get(shell_addr).get("status"))
+
+        def side_by_side():
+            space = self.our_space()
+            root = space and space["tabs"][0]["root"]
+            return bool(root) and root["type"] == "row" and [
+                c.get("content", {}).get("terminal") for c in root["children"]] == [agent_addr,
+                                                                                     shell_addr]
+        self.assertTrue(wait_until(side_by_side, 10), self.our_space())
 
     def test_closing_the_pane_removes_the_block_and_the_empty_space(self):
         self.assertTrue(wait_until(lambda: self.our_space() is not None, 15))
