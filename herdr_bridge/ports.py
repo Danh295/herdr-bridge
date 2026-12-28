@@ -48,6 +48,7 @@ class AgentPane:
     workspace_id: str = ""
     cwd: str = ""  # the pane's working directory (ticket 11: the Space's folder)
     place: Optional[Place] = None
+    terminal_id: str = ""  # herdr's id of the pane's terminal (`herdr terminal attach <id>`)
 
 
 # ---- herdr events -------------------------------------------------------------------------
@@ -199,6 +200,7 @@ class MirrorSpec:
     pane_id: str
     app: str     # announced app (the herdr agent name)
     state: str   # initial Inbox state, one of INBOX_STATES
+    terminal_id: str = ""  # the pane's herdr terminal id, which the mirror attaches to
 
 
 class DocConflict(Exception):
