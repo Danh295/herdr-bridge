@@ -1,4 +1,4 @@
-"""The bridge: keeps one herdr session's agent panes mirrored in herdr-core.
+"""The bridge: keeps one herdr session's panes (agent and shell) mirrored in herdr-core.
 
 Event-driven: everything it does is a reaction to an event from the herdr port.
 """
@@ -42,7 +42,7 @@ class TrackedPane:
     pane_id: str
     address: str  # hc address of the mirror
     name: str
-    app: str      # the agent the mirror was made for
+    app: str      # the agent the mirror was made for; None: made for a shell pane (no status)
     state: str = "idle"  # Inbox state the mirror last announced (the one the bridge knows of)
     size: Size = None            # the inner size the anchor holds (ticket 04)
     anchor_started: float = 0.0  # clock time of the last anchor start
@@ -182,8 +182,9 @@ class Bridge:
 
     def _push_status(self, tracked, state):
         """Announce `state` on the mirror unless it already shows it. A failed push is logged and
-        not recorded, so the next change tries again."""
-        if state == tracked.state:
+        not recorded, so the next change tries again. A shell pane's mirror never gets one: any
+        status would list it in the Inbox (and none can be cleared)."""
+        if tracked.app is None or state == tracked.state:
             return
         try:
             self.core.set_status(tracked.address, tracked.pane_id, state, tracked.app)
@@ -279,17 +280,13 @@ class Bridge:
                          pane.pane_id)
                 return
         tracked = self.tracked.get(pane.pane_id)
-        if pane.agent is None:
-            if tracked is not None:  # the agent exited: the kept mirror must not keep a stale status
-                self._push_status(tracked, "idle")
-            else:
-                log.info("pane %s not mirrored: plain shell, no agent detected", pane.pane_id)
-            return
         if tracked is not None:
-            if tracked.app == pane.agent:
+            # A shell pane keeps whatever mirror it has (its agent's, after the agent exits).
+            if pane.agent is None or tracked.app == pane.agent:
                 tracked.terminal_id = pane.terminal_id or tracked.terminal_id
                 self._resize_anchor(pane.pane_id, pane.inner_size)
-                self._push_status(tracked, inbox_state(pane.status))
+                # the agent exited: the kept mirror must not keep a stale status
+                self._push_status(tracked, "idle" if pane.agent is None else inbox_state(pane.status))
                 where = (pane.workspace_label, pane.workspace_id, pane.cwd)
                 if moved or where != (tracked.workspace_label, tracked.workspace_id, tracked.cwd):
                     # its Space must follow (e.g. a rename whose event was missed)
@@ -311,7 +308,7 @@ class Bridge:
             size=pane.inner_size,
             pane_id=pane.pane_id,
             app=pane.agent,
-            state=inbox_state(pane.status),
+            state=None if pane.agent is None else inbox_state(pane.status),
             terminal_id=pane.terminal_id,
             takeover=bool(getattr(self.herdr, "workspace_id", None)),
         )
@@ -331,7 +328,7 @@ class Bridge:
         self._push_view(tracked)
         self._sync_spaces()
         log.info("mirror %s (%s) for pane %s at %dx%d (%s)", name, address, pane.pane_id,
-                 spec.size.cols, spec.size.rows, spec.state)
+                 spec.size.cols, spec.size.rows, spec.state or "shell, no status")
 
     def _pane_closed(self, pane_id, sync_spaces=True):
         tracked = self.tracked.pop(pane_id, None)
@@ -435,7 +432,9 @@ class Bridge:
             log.info("removing duplicate leftover mirror %s of pane %s", extra.address, pane.pane_id)
             self._remove_leftover(extra)
         # state "" = unknown: the first push always announces the pane's current status
-        tracked = TrackedPane(pane.pane_id, keep.address, keep.name, pane.agent, state="",
+        # (None for a shell pane: its mirror never gets one)
+        tracked = TrackedPane(pane.pane_id, keep.address, keep.name, pane.agent,
+                              state=None if pane.agent is None else "",
                               size=pane.inner_size, workspace_label=pane.workspace_label,
                               workspace_id=pane.workspace_id, cwd=pane.cwd,
                               terminal_id=pane.terminal_id)
@@ -451,7 +450,7 @@ class Bridge:
         return True
 
     def _listing_complete(self):
-        """Leftovers whose pane never showed up as an agent pane are orphans. A pane that exists
+        """Leftovers whose pane never showed up are orphans. A pane that exists
         outside this bridge's scope (a --workspace filter) is another run's business: untouched."""
         leftovers, self._leftovers = self._leftovers, {}
         self._spaces_ready = True
@@ -466,7 +465,7 @@ class Bridge:
             if elsewhere:
                 continue
             for info in infos:
-                log.info("removing orphaned mirror %s (pane %s is not an agent pane)", info.address,
+                log.info("removing orphaned mirror %s (pane %s is gone)", info.address,
                          pane_id)
                 self._remove_leftover(info)
         try:

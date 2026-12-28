@@ -26,8 +26,8 @@ class AnchorLifecycle(unittest.TestCase):
         [addr] = core.mirrors
         self.assertEqual(core.anchors, {addr: Size(88, 48)})
 
-    def test_panes_without_a_mirror_get_no_anchor(self):
-        self.assertEqual(run([pane(agent=None)]).anchors, {})
+    def test_a_shell_panes_mirror_is_anchored_like_an_agents(self):
+        self.assertEqual(list(run([pane(agent=None)]).anchors.values()), [Size(177, 50)])
 
     def test_a_layout_change_resizes_the_anchor(self):
         core = run([pane(), PaneResized("w1:p1", Size(86, 48))])

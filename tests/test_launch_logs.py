@@ -14,9 +14,10 @@ class WhyLogs(unittest.TestCase):
             s.handle(*events)
         return "\n".join(cm.output)
 
-    def test_plain_shell(self):
+    def test_shell(self):
         out = self.logs(PanePresent(AgentPane("w1:p9", "x", None, "unknown", Size(80, 24))))
-        self.assertIn("pane w1:p9 not mirrored: plain shell", out)
+        self.assertIn("for pane w1:p9 at 80x24 (shell, no status)", out)
+        self.assertNotIn("not mirrored", out)
 
     def test_created(self):
         self.assertIn("mirror ", self.logs(PanePresent(pane())))

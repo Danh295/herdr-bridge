@@ -111,7 +111,9 @@ class MirrorProcess:
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.herdr = herdr or self._fake_herdr()
         args = [sys.executable, MIRROR, "--herdr", self.herdr, "--socket", "/sock/for/test",
-                "--terminal", terminal, "--app", "claude", "--state", state]
+                "--terminal", terminal]
+        if state is not None:  # None: a shell pane's mirror, with no app and no status
+            args += ["--app", "claude", "--state", state]
         if control:
             args += ["--control", control]
         if takeover:
@@ -192,6 +194,12 @@ class MirrorProgram(unittest.TestCase):
         self.assertTrue(m.out.startswith(osc7501("blocked", "claude")))
         self.assertIn(b"args=terminal attach t1", m.out)
         self.assertIn(b"sock=/sock/for/test", m.out)
+
+    def test_a_shell_mirror_announces_no_status(self):
+        m = MirrorProcess(self, state=None)
+        self.assertTrue(m.pump(lambda o: b"size=" in o))
+        self.assertNotIn(b"\033]7501", m.out)
+        self.assertIn(b"args=terminal attach t1", m.out)
 
     def test_takeover_is_passed_after_the_terminal_id(self):
         m = MirrorProcess(self, takeover=True)
@@ -398,6 +406,29 @@ class ControlPath(unittest.TestCase):
                 del os.environ["HERDR_PLUGIN_STATE_DIR"]
             else:
                 os.environ["HERDR_PLUGIN_STATE_DIR"] = old
+
+
+class MirrorCommandLine(unittest.TestCase):
+    """The hc terminal the core adapter starts runs the mirror program with these arguments."""
+
+    def argv(self, **spec):
+        from herdr_bridge.core_adapter import HcConnect
+        from herdr_bridge.ports import MirrorSpec, Size
+        core = HcConnect.__new__(HcConnect)  # no hc process: only the terminal.run call is seen
+        core.herdr, core.herdr_socket, calls = "/bin/herdr", "/sock", []
+        core.call = lambda method, params: calls.append(params) or {"address": "t1"}
+        core.create_mirror(MirrorSpec("n", {}, Size(80, 24), "w1:p1", terminal_id="9", **spec))
+        return calls[0]["argv"]
+
+    def test_an_agent_mirror_gets_its_app_and_state(self):
+        argv = self.argv(app="claude", state="blocked")
+        self.assertEqual(argv[argv.index("--app"):argv.index("--app") + 4],
+                         ["--app", "claude", "--state", "blocked"])
+
+    def test_a_shell_mirror_gets_neither(self):
+        argv = self.argv(app=None, state=None)
+        self.assertNotIn("--app", argv)
+        self.assertNotIn("--state", argv)
 
 
 if __name__ == "__main__":

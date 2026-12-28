@@ -44,11 +44,6 @@ class AgentPanePresentAtStart(unittest.TestCase):
         [m] = core.mirrors.values()
         self.assertTrue(m.takeover)
 
-    def test_non_agent_panes_get_no_mirror(self):
-        core = run([pane("w7:p1", agent=None, status="unknown"), pane("w7:p2", agent="agy")])
-
-        self.assertEqual([m.pane_id for m in core.mirrors.values()], ["w7:p2"])
-
     def test_unknown_status_is_announced_as_idle(self):
         core = run([pane(status="unknown")])
 
@@ -80,11 +75,6 @@ class PaneLifecycle(unittest.TestCase):
 
         [m] = core.mirrors.values()
         self.assertEqual((m.pane_id, m.app), ("w1:p2", "claude"))
-
-    def test_a_plain_shell_pane_gets_no_mirror(self):
-        core = run([pane("w1:p2", agent=None, status="unknown")])
-
-        self.assertEqual(core.mirrors, {})
 
     def test_closing_a_pane_removes_its_mirror(self):
         core = run([pane("w1:p1"), pane("w1:p2", label="other"), PaneClosed("w1:p1")])

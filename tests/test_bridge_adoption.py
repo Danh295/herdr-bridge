@@ -69,11 +69,12 @@ class Adoption(unittest.TestCase):
 
         self.assertEqual(core.removed, [])
 
-    def test_a_leftover_whose_pane_is_now_a_plain_shell_is_removed(self):
+    def test_a_leftover_whose_pane_is_now_a_shell_is_adopted(self):
         bridge, _, core = start([pane(agent=None), ListingComplete()], [leftover("t9")])
 
-        self.assertEqual(core.removed, ["t9"])
-        self.assertEqual(bridge.mirrors, {})
+        self.assertEqual(core.removed, [])
+        self.assertEqual(core.created, [])
+        self.assertEqual(bridge.mirrors, {"w1:p1": "t9"})
 
     def test_duplicates_for_one_pane_keep_one_and_remove_the_rest(self):
         bridge, _, core = start([pane(), ListingComplete()],

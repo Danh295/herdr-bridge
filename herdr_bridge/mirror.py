@@ -8,8 +8,9 @@ Status updates arrive on an optional control channel (see control.py). When the 
 exits, so does the mirror (the real agent is untouched).
 
 Self-contained (stdlib, no package imports): herdr-core runs it by absolute path.
-usage: mirror.py --herdr BIN --socket PATH --terminal ID --app NAME --state STATE [--control PATH]
+usage: mirror.py --herdr BIN --socket PATH --terminal ID [--app NAME --state STATE] [--control PATH]
        [--takeover]
+Without --state (a shell pane's mirror) it announces no Inbox status until told one.
 """
 import argparse
 import fcntl
@@ -371,7 +372,8 @@ def run(argv_inner, env, state, app, control=None) -> int:
     srv = _bind_control(control) if control else None
     clients = {}  # connection -> buffered partial line
     tracker = EscapeTracker()
-    pending = osc7501(state, app)  # latest status not yet written; only the latest matters
+    # latest status not yet written; only the latest matters (none at all for a shell pane's mirror)
+    pending = osc7501(state, app) if state else b""
     try:
         if saved_attrs is not None:
             tty.setraw(in_fd)
@@ -422,7 +424,7 @@ def run(argv_inner, env, state, app, control=None) -> int:
                         if not isinstance(msg, dict):
                             continue
                         if "state" in msg:
-                            new_app = str(msg.get("app", app))
+                            new_app = str(msg.get("app", app or ""))
                             pending = osc7501(str(msg["state"]), new_app)
                             app = new_app
                         if "tui_size" in msg or "focus" in msg:
@@ -457,8 +459,8 @@ def main(argv=None):
     ap.add_argument("--herdr", required=True)
     ap.add_argument("--socket", required=True)
     ap.add_argument("--terminal", required=True, help="the pane's herdr terminal id")
-    ap.add_argument("--app", required=True)
-    ap.add_argument("--state", required=True)
+    ap.add_argument("--app", default=None, help="the agent; omit with --state for a shell pane")
+    ap.add_argument("--state", default=None, help="initial Inbox status; none: announce nothing")
     ap.add_argument("--control", default=None, help="Unix socket path for status updates")
     ap.add_argument("--takeover", action="store_true",
                     help="end the pane's other attach client (herdr allows one)")

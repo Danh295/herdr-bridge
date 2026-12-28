@@ -203,8 +203,10 @@ class MirrorSpec:
     labels: dict = field(hash=False)
     size: Size
     pane_id: str
-    app: str     # announced app (the herdr agent name)
-    state: str   # initial Inbox state, one of INBOX_STATES
+    # The announced app (the herdr agent name) and initial Inbox state (one of INBOX_STATES);
+    # both None for a shell pane's mirror, which announces no status (Space only, not the Inbox).
+    app: Optional[str]
+    state: Optional[str]
     terminal_id: str = ""  # the pane's herdr terminal id, which the mirror attaches to
     # Attach with --takeover, ending any other client of the pane. Only a --workspace (test)
     # bridge does: the real bridge never steals the slot, so a test bridge's mirror is never ended.
@@ -257,7 +259,8 @@ class CorePort(ABC):
 
     # ---- Inbox status (ticket 05) ----
     def set_status(self, address: str, pane_id: str, state: str, app: str) -> None:
-        """Push a new Inbox status to a running mirror (over its control channel)."""
+        """Push a new Inbox status to a running mirror (over its control channel). Never called
+        for a shell pane's mirror."""
         raise NotImplementedError
 
     # ---- laptop view: what the agent's size follows ----

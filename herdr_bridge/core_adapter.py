@@ -125,8 +125,9 @@ class HcConnect(CorePort):
     def create_mirror(self, spec: MirrorSpec) -> str:
         argv = [sys.executable, MIRROR_PROGRAM, "--herdr", self.herdr,
                 "--socket", self.herdr_socket, "--terminal", spec.terminal_id,
-                "--app", spec.app, "--state", spec.state,
                 "--control", control_path(self.herdr_socket, spec.pane_id)]
+        if spec.state is not None:  # a shell pane's mirror announces no status
+            argv += ["--app", spec.app, "--state", spec.state]
         if spec.takeover:
             argv.append("--takeover")
         result = self.call("terminal.run", {

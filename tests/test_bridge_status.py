@@ -51,10 +51,11 @@ class StatusFollowsTheTui(unittest.TestCase):
         self.assertEqual(core.statuses, {"t2": [("done", "codex")]})
         self.assertEqual(herdr.tracked, {"w1:p1", "w1:p2"})
 
-    def test_a_pane_is_tracked_when_its_mirror_is_created_and_not_before(self):
-        herdr, _ = run([pane("w1:p1", agent=None, status="unknown")])
+    def test_a_shell_pane_is_tracked_too(self):
+        herdr, core = run([pane("w1:p1", agent=None, status="unknown")])
 
-        self.assertEqual(herdr.tracked, set())
+        self.assertEqual(herdr.tracked, {"w1:p1"})
+        self.assertEqual(core.statuses, {})
 
     def test_no_updates_after_the_pane_closes_and_it_is_untracked(self):
         herdr, core = run([pane(), PaneClosed("w1:p1"), StatusChanged("w1:p1", "working")])
