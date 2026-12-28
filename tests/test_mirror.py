@@ -106,7 +106,7 @@ class MirrorProcess:
     """The mirror program running in a pty of a given size, driven like the hc terminal would."""
 
     def __init__(self, test, cols=100, rows=30, control=None, terminal="t1", state="blocked",
-                 herdr=None, env=None):
+                 herdr=None, env=None, takeover=False):
         self.dir = tempfile.mkdtemp(prefix="mir")
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.herdr = herdr or self._fake_herdr()
@@ -114,6 +114,8 @@ class MirrorProcess:
                 "--terminal", terminal, "--app", "claude", "--state", state]
         if control:
             args += ["--control", control]
+        if takeover:
+            args += ["--takeover"]
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
@@ -190,6 +192,11 @@ class MirrorProgram(unittest.TestCase):
         self.assertTrue(m.out.startswith(osc7501("blocked", "claude")))
         self.assertIn(b"args=terminal attach t1", m.out)
         self.assertIn(b"sock=/sock/for/test", m.out)
+
+    def test_takeover_is_passed_after_the_terminal_id(self):
+        m = MirrorProcess(self, takeover=True)
+        self.assertTrue(m.pump(lambda o: b"size=" in o))
+        self.assertIn(b"args=terminal attach t1 --takeover", m.out)
 
     def test_inner_pty_starts_at_the_outer_size_and_follows_resizes(self):
         m = MirrorProcess(self, cols=91, rows=27)

@@ -8,8 +8,9 @@ from herdr_bridge.ports import (AgentPane, AnchorDied, MirrorEnded, PaneClosed, 
 from tests.fakes import AnchorFakeCore, FakeHerdr
 
 
-def pane(pane_id="w1:p1", agent="claude", status="idle", size=(100, 40), label="Portfolio"):
-    return AgentPane(pane_id, label, agent, status, Size(*size))
+def pane(pane_id="w1:p1", agent="claude", status="idle", size=(100, 40), label="Portfolio",
+         terminal_id="term_1"):
+    return AgentPane(pane_id, label, agent, status, Size(*size), terminal_id=terminal_id)
 
 
 class Setup:
@@ -95,6 +96,13 @@ class Dismissal(unittest.TestCase):
                          (first.name, "w1:p1", "claude", "blocked", Size(90, 50)))
         self.assertEqual(s.core.anchors, {"t2": Size(90, 50)})
         self.assertEqual(s.bridge.mirrors, {"w1:p1": "t2"})
+
+    def test_a_revived_mirror_attaches_to_the_panes_real_terminal(self):
+        s = Setup(pane(status="working", terminal_id="term_a1"))
+        s.core.end_mirror("t1")
+        s.handle(StatusChanged("w1:p1", "blocked"))
+
+        self.assertEqual(s.core.created[-1].terminal_id, "term_a1")
 
     def test_done_recreates_the_mirror(self):
         s = Setup(pane(status="working"))

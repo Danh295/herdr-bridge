@@ -50,6 +50,9 @@ class TrackedPane:
     workspace_label: str = ""   # to recreate the mirror after a dismissal (ticket 06)
     workspace_id: str = ""      # which Space its block lives in (ticket 11)
     cwd: str = ""               # the pane's directory, for the Space's folder (ticket 11)
+    # herdr's id of the pane's terminal, as last read from its live snapshot: valid only for the
+    # running herdr server (it changes on restart), so never saved, only used to recreate the mirror
+    terminal_id: str = ""
 
 
 class Bridge:
@@ -284,6 +287,7 @@ class Bridge:
             return
         if tracked is not None:
             if tracked.app == pane.agent:
+                tracked.terminal_id = pane.terminal_id or tracked.terminal_id
                 self._resize_anchor(pane.pane_id, pane.inner_size)
                 self._push_status(tracked, inbox_state(pane.status))
                 where = (pane.workspace_label, pane.workspace_id, pane.cwd)
@@ -309,6 +313,7 @@ class Bridge:
             app=pane.agent,
             state=inbox_state(pane.status),
             terminal_id=pane.terminal_id,
+            takeover=bool(getattr(self.herdr, "workspace_id", None)),
         )
         try:
             address = self.core.create_mirror(spec)
@@ -318,7 +323,8 @@ class Bridge:
             return
         tracked = TrackedPane(pane.pane_id, address, name, pane.agent, spec.state,
                               size=spec.size, workspace_label=pane.workspace_label,
-                              workspace_id=pane.workspace_id, cwd=pane.cwd)
+                              workspace_id=pane.workspace_id, cwd=pane.cwd,
+                              terminal_id=pane.terminal_id)
         self.tracked[pane.pane_id] = tracked
         self.herdr.track_pane(pane.pane_id)
         self._start_anchor(tracked)
@@ -431,7 +437,8 @@ class Bridge:
         # state "" = unknown: the first push always announces the pane's current status
         tracked = TrackedPane(pane.pane_id, keep.address, keep.name, pane.agent, state="",
                               size=pane.inner_size, workspace_label=pane.workspace_label,
-                              workspace_id=pane.workspace_id, cwd=pane.cwd)
+                              workspace_id=pane.workspace_id, cwd=pane.cwd,
+                              terminal_id=pane.terminal_id)
         self.tracked[pane.pane_id] = tracked
         self.herdr.track_pane(pane.pane_id)
         self._push_status(tracked, inbox_state(pane.status))
@@ -572,6 +579,7 @@ class Bridge:
         log.info("pane %s is %s; reviving its dismissed mirror", pane_id, herdr_status)
         if pane is None:
             pane = AgentPane(pane_id, dismissed.workspace_label, dismissed.app, herdr_status,
-                             dismissed.size, dismissed.workspace_id, dismissed.cwd)
+                             dismissed.size, dismissed.workspace_id, dismissed.cwd,
+                             terminal_id=dismissed.terminal_id)
         self._pane_present(pane)
         return True

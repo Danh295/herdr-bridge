@@ -119,6 +119,8 @@ class HcConnect(CorePort):
                 "--socket", self.herdr_socket, "--terminal", spec.terminal_id,
                 "--app", spec.app, "--state", spec.state,
                 "--control", control_path(self.herdr_socket, spec.pane_id)]
+        if spec.takeover:
+            argv.append("--takeover")
         result = self.call("terminal.run", {
             "argv": argv,
             "name": spec.name,

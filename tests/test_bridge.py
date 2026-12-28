@@ -23,11 +23,26 @@ class AgentPanePresentAtStart(unittest.TestCase):
         [m] = core.mirrors.values()
         self.assertEqual(m.name, "personal.herdr-setup.claude")
         self.assertEqual(m.labels, {"source": "herdr-tui", "herdr_session": "personal",
-                                    "herdr_pane": "w4:p7", "mirror_version": "2"})
+                                    "herdr_pane": "w4:p7", "mirror_version": "3"})
         self.assertEqual(m.size, Size(88, 48))
         self.assertEqual(m.pane_id, "w4:p7")
         self.assertEqual((m.app, m.state), ("claude", "blocked"))
         self.assertEqual(m.terminal_id, "t-77")  # the mirror attaches to the pane's terminal
+
+    def test_the_real_bridge_never_takes_over_the_panes_attach_slot(self):
+        core = run([pane()])
+
+        [m] = core.mirrors.values()
+        self.assertFalse(m.takeover)  # a test bridge must not lose the race to it either way
+
+    def test_a_workspace_limited_test_bridge_takes_over_the_attach_slot(self):
+        herdr = FakeHerdr([pane()], session="personal")
+        herdr.workspace_id = "w1"
+        core = FakeCore()
+        play(Bridge(herdr, core))
+
+        [m] = core.mirrors.values()
+        self.assertTrue(m.takeover)
 
     def test_non_agent_panes_get_no_mirror(self):
         core = run([pane("w7:p1", agent=None, status="unknown"), pane("w7:p2", agent="agy")])

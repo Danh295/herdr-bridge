@@ -4,7 +4,7 @@ import unittest
 
 from herdr_bridge.bridge import Bridge
 from herdr_bridge.focus import FocusWatcher, focus_of
-from herdr_bridge.ports import (AgentPane, FocusChanged, ListingComplete, MirrorInfo, PaneResized,
+from herdr_bridge.ports import (MIRROR_VERSION, AgentPane, FocusChanged, ListingComplete, MirrorInfo, PaneResized,
                                 Size)
 from tests.fakes import AnchorFakeCore, FakeHerdr, play
 
@@ -42,7 +42,7 @@ class BridgeView(unittest.TestCase):
 
     def test_an_adopted_mirror_is_told_its_tui_size(self):
         _, core = run([pane(), ListingComplete()],
-                      [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "2")])
+                      [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "3")])
         self.assertEqual(core.created, [])
         self.assertEqual(core.views, {"t9": [(Size(88, 48), None)]})
 
@@ -51,7 +51,14 @@ class BridgeView(unittest.TestCase):
                            [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "")])
         self.assertEqual(core.removed, ["t9"])
         self.assertEqual(len(core.created), 1)
-        self.assertEqual(core.created[0].labels["mirror_version"], "2")
+        self.assertEqual(core.created[0].labels["mirror_version"], "3")
+        self.assertEqual(bridge.mirrors, {"w1:p1": "t1"})
+
+    def test_a_version_2_leftover_attaching_by_agent_is_replaced_once(self):
+        bridge, core = run([pane(), ListingComplete()],
+                           [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "2")])
+        self.assertEqual(core.removed, ["t9"])
+        self.assertEqual([m.labels["mirror_version"] for m in core.created], ["3"])
         self.assertEqual(bridge.mirrors, {"w1:p1": "t1"})
 
 
@@ -98,7 +105,7 @@ class WithFocusDetection(unittest.TestCase):
 
     def test_a_mirror_adopted_with_the_app_closed_waits_for_nothing(self):
         core = AnchorFakeCore()
-        core.leftovers = [MirrorInfo("t9", "x.old.claude", "w1:p1", True, "2")]
+        core.leftovers = [MirrorInfo("t9", "x.old.claude", "w1:p1", True, MIRROR_VERSION)]
         play(Bridge(FakeHerdr([pane()]), core, focus_watcher=StubWatcher(running=False)))
         self.assertEqual(core.expected, [("t9", False)])
 

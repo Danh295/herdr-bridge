@@ -18,7 +18,8 @@ SOURCE = "herdr-tui"
 # Label `mirror_version` on mirrors the bridge creates. A leftover mirror from an older bridge
 # (another value, or none) runs an older mirror program, so it is replaced instead of adopted.
 # 2: the mirror chooses the agent's size from the laptop focus (control `tui_size`/`focus`).
-MIRROR_VERSION = "2"
+# 3: the mirror runs `herdr terminal attach <terminal_id>`, not `herdr agent attach <pane>`.
+MIRROR_VERSION = "3"
 
 
 @dataclass(frozen=True)
@@ -201,6 +202,9 @@ class MirrorSpec:
     app: str     # announced app (the herdr agent name)
     state: str   # initial Inbox state, one of INBOX_STATES
     terminal_id: str = ""  # the pane's herdr terminal id, which the mirror attaches to
+    # Attach with --takeover, ending any other client of the pane. Only a --workspace (test)
+    # bridge does: the real bridge never steals the slot, so a test bridge's mirror is never ended.
+    takeover: bool = False
 
 
 class DocConflict(Exception):

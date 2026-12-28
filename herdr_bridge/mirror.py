@@ -9,6 +9,7 @@ exits, so does the mirror (the real agent is untouched).
 
 Self-contained (stdlib, no package imports): herdr-core runs it by absolute path.
 usage: mirror.py --herdr BIN --socket PATH --terminal ID --app NAME --state STATE [--control PATH]
+       [--takeover]
 """
 import argparse
 import fcntl
@@ -459,9 +460,12 @@ def main(argv=None):
     ap.add_argument("--app", required=True)
     ap.add_argument("--state", required=True)
     ap.add_argument("--control", default=None, help="Unix socket path for status updates")
+    ap.add_argument("--takeover", action="store_true",
+                    help="end the pane's other attach client (herdr allows one)")
     a = ap.parse_args(argv)
     env = dict(os.environ, HERDR_SOCKET_PATH=a.socket)
-    code = run([a.herdr, "terminal", "attach", a.terminal], env, a.state, a.app, a.control)
+    attach = [a.herdr, "terminal", "attach", a.terminal] + (["--takeover"] if a.takeover else [])
+    code = run(attach, env, a.state, a.app, a.control)
     sys.exit(code if code >= 0 else 128 - code)
 
 
