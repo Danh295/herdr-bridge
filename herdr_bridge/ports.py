@@ -115,6 +115,10 @@ class MirrorEnded:
     """A mirror terminal finished or disappeared (core side, from hc events) - whether or not the
     bridge asked. The bridge ignores ends of mirrors it no longer tracks. Ticket 06."""
     address: str
+    # "killed" (closed from an app), "exited" (the mirror program ended by itself) or "removed";
+    # only logged: every end the bridge didn't ask for is a dismissal.
+    reason: str = ""
+    exit_code: Optional[int] = None  # when hc gives one
 
 
 @dataclass(frozen=True)
@@ -228,7 +232,7 @@ class CorePort(ABC):
         raise NotImplementedError
 
     def set_mirror_ended_handler(self, handler) -> None:
-        """Call `handler(address)` (from any thread) whenever a source=herdr-tui terminal
+        """Call `handler(MirrorEnded)` (from any thread) whenever a source=herdr-tui terminal
         finishes or is removed; `None` unregisters. Default: never reports. Ticket 06."""
 
     def sweep_stale(self) -> None:

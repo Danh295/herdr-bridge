@@ -2,7 +2,7 @@
 import unittest
 
 from herdr_bridge.bridge import Bridge
-from herdr_bridge.core_adapter import mirror_end_address
+from herdr_bridge.core_adapter import mirror_end
 from herdr_bridge.ports import (AgentPane, AnchorDied, MirrorEnded, PaneClosed, PanePresent, PaneResized, Size,
                                 StatusChanged)
 from tests.fakes import AnchorFakeCore, FakeHerdr
@@ -19,7 +19,7 @@ class Setup:
         self.herdr = FakeHerdr()
         self.bridge = Bridge(self.herdr, self.core)
         # run() registers the handlers; do it by hand so events can be fed one at a time
-        self.core.set_mirror_ended_handler(lambda a: self.bridge.handle(MirrorEnded(a)))
+        self.core.set_mirror_ended_handler(self.bridge.handle)
         for p in panes:
             self.bridge.handle(PanePresent(p))
 
@@ -53,7 +53,7 @@ class Dismissal(unittest.TestCase):
             def end_mirror(self, address):  # a killed terminal lingers as finished until removed
                 spec = self.mirrors.pop(address)
                 self.finished = {address: spec}
-                self.on_mirror_ended(address)
+                self.on_mirror_ended(MirrorEnded(address, "killed"))
 
             def remove_mirror(self, address):
                 self.removed.append(address)
@@ -62,7 +62,7 @@ class Dismissal(unittest.TestCase):
         s = Setup()
         s.core = Finished()
         s.bridge = Bridge(s.herdr, s.core)
-        s.core.set_mirror_ended_handler(lambda a: s.bridge.handle(MirrorEnded(a)))
+        s.core.set_mirror_ended_handler(s.bridge.handle)
         s.handle(PanePresent(pane()))
         s.core.end_mirror("t1")
 
@@ -185,21 +185,31 @@ class Dismissal(unittest.TestCase):
 
 
 class MirrorEndParsing(unittest.TestCase):
-    def line(self, kind, terminal="t18"):
+    def line(self, kind, terminal="t18", data=None):
         import json
         return json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
-            "data": {}, "seq": 5, "terminal": terminal, "type": kind}})
+            "data": data or {}, "seq": 5, "terminal": terminal, "type": kind}})
 
-    def test_finished_and_removed_name_the_terminal(self):
-        self.assertEqual(mirror_end_address(self.line("finished")), "t18")
-        self.assertEqual(mirror_end_address(self.line("removed")), "t18")
+    def test_a_kill_from_an_app_says_killed(self):
+        # data as hc sent it for an `hc kill` (docs/FINDINGS.md, ticket 06)
+        data = {"exit_code": None, "finished_ms": 1, "reason": "killed", "signal": 1}
+        self.assertEqual(mirror_end(self.line("finished", data=data)),
+                         MirrorEnded("t18", "killed", None))
+
+    def test_a_mirror_that_exited_by_itself_says_exited_with_its_code(self):
+        self.assertEqual(mirror_end(self.line("finished", data={"exit_code": 1})),
+                         MirrorEnded("t18", "exited", 1))
+        self.assertEqual(mirror_end(self.line("finished")), MirrorEnded("t18", "exited", None))
+
+    def test_removed_names_the_terminal(self):
+        self.assertEqual(mirror_end(self.line("removed")), MirrorEnded("t18", "removed", None))
 
     def test_other_events_and_noise_are_ignored(self):
         for kind in ("created", "foreground", "status", "title"):
-            self.assertIsNone(mirror_end_address(self.line(kind)))
-        self.assertIsNone(mirror_end_address("not json"))
-        self.assertIsNone(mirror_end_address('{"id":2,"result":{}}'))
-        self.assertIsNone(mirror_end_address('{"method":"heartbeat","params":{}}'))
+            self.assertIsNone(mirror_end(self.line(kind)))
+        self.assertIsNone(mirror_end("not json"))
+        self.assertIsNone(mirror_end('{"id":2,"result":{}}'))
+        self.assertIsNone(mirror_end('{"method":"heartbeat","params":{}}'))
 
 
 if __name__ == "__main__":

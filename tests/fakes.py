@@ -1,6 +1,6 @@
 """In-memory fakes for the bridge's ports."""
-from herdr_bridge.ports import (AgentPane, CorePort, DocConflict, HerdrPort, MirrorInfo, MirrorSpec, PanePresent,
-                                SocketClosed)
+from herdr_bridge.ports import (AgentPane, CorePort, DocConflict, HerdrPort, MirrorEnded, MirrorInfo,
+                                MirrorSpec, PanePresent, SocketClosed)
 
 
 class FakeHerdr(HerdrPort):
@@ -83,11 +83,12 @@ class FakeCore(CorePort):
     def set_mirror_ended_handler(self, handler):
         self.on_mirror_ended = handler
 
-    def end_mirror(self, address):
-        """Simulate a mirror killed from an app: it ends without the bridge asking."""
+    def end_mirror(self, address, reason="killed", exit_code=None):
+        """Simulate a mirror that ends without the bridge asking: killed from an app by default,
+        or reason "exited" (the mirror program ended by itself)."""
         self.mirrors.pop(address, None)
         if self.on_mirror_ended:
-            self.on_mirror_ended(address)
+            self.on_mirror_ended(MirrorEnded(address, reason, exit_code))
 
     # anchors: address -> current size; statuses: address -> list of (state, app) pushed
     def start_anchor(self, address, size):

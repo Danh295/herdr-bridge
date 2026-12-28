@@ -21,6 +21,22 @@ class WhyLogs(unittest.TestCase):
     def test_created(self):
         self.assertIn("mirror ", self.logs(PanePresent(pane())))
 
+    def test_a_mirror_closed_from_the_app_is_logged_as_killed(self):
+        s = Setup(pane())
+        with self.assertLogs("herdr_bridge", "INFO") as cm:
+            s.core.end_mirror("t1", "killed")
+        out = "\n".join(cm.output)
+        self.assertIn("mirror t1 of pane w1:p1 closed from the app (killed)", out)
+        self.assertEqual(s.bridge.dismissed.keys(), {"w1:p1"})
+
+    def test_a_mirror_that_exited_by_itself_is_logged_with_its_code_and_still_dismissed(self):
+        s = Setup(pane())
+        with self.assertLogs("herdr_bridge", "INFO") as cm:
+            s.core.end_mirror("t1", "exited", 1)
+        out = "\n".join(cm.output)
+        self.assertIn("mirror t1 of pane w1:p1 exited by itself (exit code 1)", out)
+        self.assertEqual(s.bridge.dismissed.keys(), {"w1:p1"})
+
     def test_dismissed(self):
         s = Setup(pane())
         s.core.end_mirror("t1")

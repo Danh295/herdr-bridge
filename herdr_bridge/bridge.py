@@ -95,7 +95,7 @@ class Bridge:
         thread feeds the herdr stream into the same queue the core adapter reports into."""
         inbox = self._inbox
         self.core.set_anchor_died_handler(lambda address: inbox.put(AnchorDied(address)))
-        self.core.set_mirror_ended_handler(lambda address: inbox.put(MirrorEnded(address)))
+        self.core.set_mirror_ended_handler(inbox.put)  # MirrorEnded events
 
         def pump():
             try:
@@ -162,7 +162,7 @@ class Bridge:
         elif isinstance(event, ListingComplete):
             self._listing_complete()
         elif isinstance(event, MirrorEnded):
-            self._mirror_ended(event.address)
+            self._mirror_ended(event)
         elif isinstance(event, FocusChanged):
             self._focus_changed(event.focus)
         elif isinstance(event, AppPresence):
@@ -545,16 +545,24 @@ class Bridge:
 
     # ---- dismissed mirrors (ticket 06) ----
 
-    def _mirror_ended(self, address):
+    def _mirror_ended(self, ended):
         """A mirror finished or was removed. If the bridge still tracks it, nobody here asked
         (_pane_closed untracks before removing), so it was killed from an app: dismiss it. The
         pane keeps its status tracking so a blocked/done report can bring the mirror back. The
         real agent is never touched."""
+        address = ended.address
         tracked = next((t for t in self.tracked.values() if t.address == address), None)
         if tracked is None:
             return  # the end of a mirror the bridge removed, or of a foreign terminal
-        log.info("mirror %s of pane %s ended; dismissed until blocked or done", address,
-                 tracked.pane_id)
+        if ended.reason == "killed":
+            why = "closed from the app (killed)"
+        elif ended.reason == "exited":
+            why = "exited by itself" + (f" (exit code {ended.exit_code})"
+                                        if ended.exit_code is not None else "")
+        else:
+            why = "ended" + (f" ({ended.reason})" if ended.reason else "")
+        log.info("mirror %s of pane %s %s; dismissed until blocked or done", address,
+                 tracked.pane_id, why)
         try:
             self.core.stop_anchor(address)  # its hc attach ends anyway; this keeps it from restarting
         except Exception:

@@ -16,15 +16,17 @@ from typing import Optional
 
 from .anchor import Anchor
 from .control import control_path, send_message, send_status, state_dir, view_message
-from .ports import SOURCE, CorePort, DocConflict, MirrorInfo, MirrorSpec, Size
+from .ports import SOURCE, CorePort, DocConflict, MirrorEnded, MirrorInfo, MirrorSpec, Size
 
 log = logging.getLogger("herdr_bridge")
 
 MIRROR_PROGRAM = str(Path(__file__).resolve().parent / "mirror.py")
 
 
-def mirror_end_address(line) -> Optional[str]:
-    """The terminal named by an hc event line that says it finished or was removed, else None."""
+def mirror_end(line) -> Optional[MirrorEnded]:
+    """The end an hc event line reports (a terminal finished or was removed), else None. A
+    `finished` whose data says `reason: killed` was closed from an app; any other `finished` is
+    the mirror program exiting by itself."""
     try:
         msg = json.loads(line)
     except ValueError:
@@ -32,9 +34,15 @@ def mirror_end_address(line) -> Optional[str]:
     if not isinstance(msg, dict) or msg.get("method") != "event":
         return None
     params = msg.get("params") or {}
-    if params.get("type") in ("finished", "removed"):
-        return params.get("terminal")
-    return None
+    kind, terminal = params.get("type"), params.get("terminal")
+    if kind not in ("finished", "removed") or not terminal:
+        return None
+    if kind == "removed":
+        return MirrorEnded(terminal, "removed")
+    data = params.get("data") if isinstance(params.get("data"), dict) else {}
+    code = data.get("exit_code")
+    return MirrorEnded(terminal, "killed" if data.get("reason") == "killed" else "exited",
+                       code if isinstance(code, int) else None)
 
 
 class CoreError(RuntimeError):
@@ -228,7 +236,7 @@ class HcConnect(CorePort):
     # ---- dismissed mirrors (ticket 06) ----
 
     def set_mirror_ended_handler(self, handler) -> None:
-        """Report `finished`/`removed` events of source=herdr-tui terminals to `handler(address)`.
+        """Report `finished`/`removed` events of source=herdr-tui terminals to `handler(MirrorEnded)`.
         The subscription gets its own `hc connect` so its notification stream never sits between
         a request and its reply on the main connection. `None` unregisters."""
         with self._ended_lock:
@@ -255,12 +263,12 @@ class HcConnect(CorePort):
 
         def read():
             for line in proc.stdout:
-                address = mirror_end_address(line)
-                if address and not stopped.is_set():
+                ended = mirror_end(line)
+                if ended and not stopped.is_set():
                     try:
-                        handler(address)
+                        handler(ended)
                     except Exception:
-                        log.exception("mirror-ended handler failed for %s", address)
+                        log.exception("mirror-ended handler failed for %s", ended.address)
             if not stopped.is_set():
                 log.error("mirror event subscription ended; dismissals will not be noticed")
             proc.stdout.close()
