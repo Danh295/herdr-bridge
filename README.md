@@ -3,10 +3,11 @@
 A [herdr](https://herdr.dev) plugin that makes the agents running in your herdr TUI show up in the
 official Herdr mobile and desktop apps, so you can see and drive them from your phone.
 
-The apps only talk to herdr-core (`hc`), not to the TUI. herdr-bridge fills the gap: for every agent
-pane in the TUI it keeps a **mirror**, an `hc` terminal attached to that pane that reports the agent's
-status. The mirror shows up in the app's Inbox with the right status (working / blocked / done / idle),
-and opening it gives you the live pane, where you can type.
+The apps only talk to herdr-core (`hc`), not to the TUI. herdr-bridge fills the gap: for every pane
+in the TUI it keeps a **mirror**, an `hc` terminal attached to that pane. An agent's mirror reports
+the agent's status, so it shows up in the app's Inbox with the right status (working / blocked /
+done / idle). Every mirror is listed in its workspace's Space, and opening it gives you the live
+pane, where you can type.
 
 Unofficial community plugin, not affiliated with the herdr project.
 
@@ -14,9 +15,10 @@ Unofficial community plugin, not affiliated with the herdr project.
 
 - One bridge per herdr session, started by the plugin's startup hook. It covers every workspace in
   that session, and runs only while the session's server does.
-- A mirror per agent pane (any pane herdr detects or registers as an agent; plain shells are skipped),
-  named `<session>.<workspace>.<agent>`. Mirrors follow the panes: a new agent gets a mirror, and
-  closing a pane removes its mirror.
+- A mirror per pane, agent or shell. An agent pane's (any pane herdr detects or registers as an
+  agent) is named `<session>.<workspace>.<agent>`; a shell pane's `<session>.<workspace>.shell`.
+  Shell mirrors announce no status, so they are listed in their Space but never in the Inbox.
+  Mirrors follow the panes: a new pane gets a mirror, and closing a pane removes its mirror.
 - Live Inbox status: the mirror re-announces the agent's status whenever herdr reports a change.
 - The agent's size follows the laptop screen in front: the TUI pane's size, or, while the Herdr
   desktop app is the frontmost app, the app's pane size. While the phone has a mirror open, the
@@ -26,11 +28,12 @@ Unofficial community plugin, not affiliated with the herdr project.
 - TUI and desktop app keep their own pane arrangements while both are open. Opening the app shows
   the TUI's arrangement; opening the TUI while the app runs gives its splits the app's proportions
   (only proportions: a split the app arranges along the other axis is left alone).
-- One app Space per herdr workspace, named after the workspace, holding that workspace's mirrors.
-  Spaces you made yourself are never changed.
+- One app Space per herdr workspace (also one with only shell panes), named after the workspace,
+  holding that workspace's mirrors arranged as in the TUI. Spaces you made yourself are never changed.
 - In the app, **Close terminal** on a mirror only dismisses it: the real agent keeps running, and the
-  mirror comes back the next time that agent is blocked or done. **Stop** sends the agent's stop key
-  (Esc or Ctrl+C), which reaches the real agent and interrupts it.
+  mirror comes back the next time that agent is blocked or done (a shell's, when the bridge
+  restarts). **Stop** sends the agent's stop key (Esc or Ctrl+C), which reaches the real agent and
+  interrupts it; on a shell's mirror it passes Ctrl+C to the shell.
 
 ## Requirements
 
