@@ -242,3 +242,9 @@ code, tests and plugin; `GLOSSARY.md` gained **Status socket**, **Space** and **
 - Not checked: the on-screen keyboard, which mirroring doesn't show. A stand-in viewer changing size while open is followed. CONFIRMED.
 - Codex review: every Space write gave all mirrors a 4 s grace, so an agent starting in any workspace could take a just-opened phone (or one whose keyboard opened then) for the app. That grace is gone; only mirrors whose own block changed expect the app. CONFIRMED (unit tests).
 - Known, not fixed, already so in v0.1.1: a mirror dragged to a second tab of its Space in the app is added to the main tab again, and its copy stays in the second tab after the pane closes. CONFIRMED (reproduced with fakes; whether the app offers that drag is not checked).
+
+## 2026-12-28: Terminal panes ticket 01, every mirror attaches by terminal
+- A real `herdr api snapshot` (herdr 0.9.5, 16 panes) gives every pane a top-level `terminal_id` string `term_<hex>`. CONFIRMED. The bridge reads it from each snapshot and keeps it in memory only, to recreate a dismissed mirror; it is never saved (it changes on server restart).
+- Live, on a throwaway agent pane, a `terminal attach` mirror streams, takes typing, follows Inbox status and resizes the agent; after the fake agent exits it keeps streaming the shell. CONFIRMED (tests/live/test_mirror_live.py, 5/5).
+- Only `--workspace` bridges pass `--takeover`. The real plugin bridges (still v0.2.0, mirror version 2) also mirror throwaway panes, and a test bridge now replaces those mirrors as older ones. The launch adoption test had passed only by adopting the real bridge's mirror; it now waits for its own. CONFIRMED.
+- Live failures that are the same on the commit before this work (CONFIRMED by a side-by-side run): `test_focus_live` (calls `ManualFocus.start` with too many arguments) and the known flaky split-anchor test. Adoption/clean-stop live tests still lose the attach race now and then.
