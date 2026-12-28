@@ -14,7 +14,7 @@ from herdr_bridge.bridge import Bridge
 from herdr_bridge.control import control_path
 from herdr_bridge.core_adapter import HcConnect
 from herdr_bridge.herdr_adapter import HerdrSocket
-from herdr_bridge.ports import MirrorSpec, Size
+from herdr_bridge.ports import MIRROR_VERSION, MirrorSpec, Size
 from tests.live.harness import ThrowawayWorkspace, live_only, remove_terminal_later, short_id
 from tests.live.viewer import wait_until
 
@@ -40,12 +40,12 @@ class AdoptionCase(unittest.TestCase):
     def make_mirror(self, ws, name=None) -> str:
         """A mirror left behind by an 'earlier bridge' for ws's pane (labelled for this session)."""
         labels = {"source": "herdr-tui", "herdr_session": self.herdr.session,
-                  "herdr_pane": ws.pane_id}
+                  "herdr_pane": ws.pane_id, "mirror_version": MIRROR_VERSION}
         pane = next(p for p in HerdrSocket(self.socket, workspace_id=ws.workspace_id).agent_panes()
                     if p.pane_id == ws.pane_id)
         addr = self.core.create_mirror(MirrorSpec(
             name or f"test-{short_id()}", labels, pane.inner_size, ws.pane_id, "claude", "idle",
-            ws.terminal_id))
+            ws.terminal_id, takeover=True))
         remove_terminal_later(self, self.core, addr)
         return addr
 

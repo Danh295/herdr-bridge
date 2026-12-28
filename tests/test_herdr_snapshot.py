@@ -11,7 +11,7 @@ SNAPSHOT = {
     "workspaces": [{"workspace_id": "w1", "label": "Portfolio"},
                    {"workspace_id": "w9", "label": "arch-pass"}],
     "panes": [
-        {"pane_id": "w1:p1", "workspace_id": "w1", "agent": "claude", "agent_status": "done", "terminal_id": "t-11",
+        {"pane_id": "w1:p1", "workspace_id": "w1", "agent": "claude", "agent_status": "done", "terminal_id": "term_19b3f2a7c41",
          "label": "pane label is not the workspace label"},
         {"pane_id": "w1:p4", "workspace_id": "w1", "agent": None, "agent_status": "unknown"},
         {"pane_id": "w9:p1", "workspace_id": "w9", "agent": "codex", "agent_status": "working"},
@@ -40,7 +40,7 @@ class SnapshotToPanes(unittest.TestCase):
     def test_panes_carry_their_terminal_id(self):
         panes = {p.pane_id: p for p in panes_from_snapshot(SNAPSHOT)}
 
-        self.assertEqual(panes["w1:p1"].terminal_id, "t-11")
+        self.assertEqual(panes["w1:p1"].terminal_id, "term_19b3f2a7c41")  # shape as herdr 0.9.5 sends it
         self.assertEqual(panes["w1:p4"].terminal_id, "")  # a snapshot pane without one
 
     def test_workspace_filter_keeps_only_that_workspace(self):

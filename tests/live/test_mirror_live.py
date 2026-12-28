@@ -27,7 +27,7 @@ class MirrorProgramLive(unittest.TestCase):
         labels = {"source": "herdr-tui", "herdr_session": "test", "herdr_pane": self.ws.pane_id}
         self.addr = self.core.create_mirror(MirrorSpec(
             f"test-{short_id()}", labels, Size(81, 23), self.ws.pane_id, "claude", "blocked",
-            self.ws.terminal_id))
+            self.ws.terminal_id, takeover=True))
         remove_terminal_later(self, self.core, self.addr)
         self.assertTrue(wait_until(lambda: self.core.get(self.addr).get("status")), "no status")
 

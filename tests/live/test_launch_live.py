@@ -2,6 +2,7 @@
 (HERDR_BRIDGE_LIVE_TESTS=1). The hook always runs with `--workspace <throwaway>` (so the real
 agents are never mirrored) and a temp HERDR_PLUGIN_STATE_DIR. Everything made is `test-*`."""
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -73,10 +74,16 @@ class LaunchLive(unittest.TestCase):
         pid = int(lock_path(self.session, self.state, self.ws.workspace_id).read_text())
         self.assertEqual(pids_for(str(self.state)), [pid])
 
+    def own_mirror(self):
+        """The address of the mirror the test bridge logged making (the real plugin bridge may
+        also have mirrored the throwaway pane)."""
+        found = re.search(r"\((t\w+)\) for pane", self.log())
+        return found.group(1) if found else None
+
     def test_a_killed_bridge_frees_the_lock_and_the_next_one_adopts(self):
         self.hook()
-        self.assertTrue(wait_until(lambda: len(self.mirrors()) == 1, 15), self.log())
-        first = self.mirrors()[0]["address"]
+        self.assertTrue(wait_until(self.own_mirror, 15), self.log())
+        first = self.own_mirror()
         (pid,) = pids_for(str(self.state))
         os.kill(pid, signal.SIGKILL)  # no cleanup runs; the OS drops the lock
         self.assertTrue(wait_until(lambda: not pids_for(str(self.state)), 5))

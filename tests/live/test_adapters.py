@@ -53,7 +53,7 @@ class CoreAdapter(unittest.TestCase):
         labels = {"source": "herdr-tui", "herdr_session": "test", "herdr_pane": self.ws.pane_id}
 
         addr = self.core.create_mirror(MirrorSpec(name, labels, Size(81, 23), self.ws.pane_id,
-                                                  "claude", "blocked", self.ws.terminal_id))
+                                                  "claude", "blocked", self.ws.terminal_id, takeover=True))
         remove_terminal_later(self, self.core, addr)
         t = self._wait_for_status(addr)
 
