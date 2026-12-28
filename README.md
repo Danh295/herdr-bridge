@@ -17,7 +17,8 @@ Unofficial community plugin, not affiliated with the herdr project.
   that session, and runs only while the session's server does.
 - A mirror per pane, agent or shell. An agent pane's (any pane herdr detects or registers as an
   agent) is named `<session>.<workspace>.<agent>`; a shell pane's `<session>.<workspace>.shell`.
-  Shell mirrors announce no status, so they are listed in their Space but never in the Inbox.
+  A mirror made for a shell pane announces no status, so it is listed in its Space but not in the
+  Inbox. (A pane whose agent exits keeps that agent's mirror, shown as idle.)
   Mirrors follow the panes: a new pane gets a mirror, and closing a pane removes its mirror.
 - Live Inbox status: the mirror re-announces the agent's status whenever herdr reports a change.
 - The agent's size follows the laptop screen in front: the TUI pane's size, or, while the Herdr
@@ -33,7 +34,7 @@ Unofficial community plugin, not affiliated with the herdr project.
 - In the app, **Close terminal** on a mirror only dismisses it: the real agent keeps running, and the
   mirror comes back the next time that agent is blocked or done (a shell's, when the bridge
   restarts). **Stop** sends the agent's stop key (Esc or Ctrl+C), which reaches the real agent and
-  interrupts it; on a shell's mirror it passes Ctrl+C to the shell.
+  interrupts it.
 
 ## Requirements
 
