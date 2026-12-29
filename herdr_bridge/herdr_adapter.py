@@ -354,8 +354,9 @@ class HerdrSocket(HerdrPort):
         except (HerdrError, OSError, ValueError, KeyError):
             log.warning("could not read current status of pane %s", pane_id)
             return
-        self._out.put(StatusChanged(pane_id, pane.get("agent_status") or "unknown",
-                                    pane.get("agent") or None))
+        # No agent named: this read can land after a newer stream event, and an agent change
+        # taken from it could replace a mirror with one for an agent already gone.
+        self._out.put(StatusChanged(pane_id, pane.get("agent_status") or "unknown"))
 
     def _pump_status(self, pane_id, sub, stream):
         try:

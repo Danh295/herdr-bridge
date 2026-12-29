@@ -47,7 +47,8 @@ class TrackedPane:
     # the mirror was made for it as a shell pane, so it has no status. The first agent sets it
     # (in place: same address and name); it stays after that agent exits (shown as idle).
     app: Optional[str]
-    # Inbox state the mirror last announced (the one the bridge knows of); None: never any
+    # Inbox state the mirror last announced (the one the bridge knows of); None: never any;
+    # "": unknown (a kept or newly-agent mirror), so the next push always announces
     state: Optional[str] = "idle"
     size: Size = None            # the inner size the anchor holds (ticket 04)
     anchor_started: float = 0.0  # clock time of the last anchor start
@@ -58,6 +59,11 @@ class TrackedPane:
     # herdr's id of the pane's terminal, as last read from its live snapshot: valid only for the
     # running herdr server (it changes on restart), so never saved, only used to recreate the mirror
     terminal_id: str = ""
+
+    def as_pane(self, agent, herdr_status, place=None) -> AgentPane:
+        """The pane as last seen, now running `agent` with `herdr_status`."""
+        return AgentPane(self.pane_id, self.workspace_label, agent, herdr_status, self.size,
+                         self.workspace_id, self.cwd, place=place, terminal_id=self.terminal_id)
 
 
 class Bridge:
@@ -183,17 +189,12 @@ class Bridge:
         event fires only for the pane's first."""
         tracked = self.tracked.get(pane_id)
         if tracked is not None:
-            if agent and tracked.app not in (None, agent):  # a different agent took the pane over
-                self._pane_present(AgentPane(
-                    pane_id, tracked.workspace_label, agent, herdr_status, tracked.size,
-                    tracked.workspace_id, tracked.cwd, place=self.places.get(pane_id),
-                    terminal_id=tracked.terminal_id))
-                return
-            if agent and tracked.app is None:
-                self._gain_agent(tracked, agent)
-            self._push_status(tracked, inbox_state(herdr_status))
+            if agent and agent != tracked.app:  # its first agent, or a different one
+                self._pane_present(tracked.as_pane(agent, herdr_status, self.places.get(pane_id)))
+            else:
+                self._push_status(tracked, inbox_state(herdr_status))
         elif pane_id in self.dismissed:
-            self._maybe_revive(pane_id, herdr_status)
+            self._maybe_revive(pane_id, herdr_status, agent=agent)
 
     def _push_status(self, tracked, state):
         """Announce `state` on the mirror unless it already shows it. A failed push is logged and
@@ -607,9 +608,10 @@ class Bridge:
         self.dismissed[tracked.pane_id] = tracked
         self._sync_spaces()
 
-    def _maybe_revive(self, pane_id, herdr_status, pane=None):
+    def _maybe_revive(self, pane_id, herdr_status, pane=None, agent=None):
         """Blocked or done ends a dismissal and recreates the mirror (same naming rules, via
-        the normal creation path); anything else leaves it dismissed. True if revived."""
+        the normal creation path), for `agent` if a status named one (what runs in the pane
+        now), else the agent it had; anything else leaves it dismissed. True if revived."""
         if inbox_state(herdr_status) not in ("blocked", "done"):
             return False
         if pane is None and self.dismissed[pane_id].app is None:
@@ -617,8 +619,6 @@ class Bridge:
         dismissed = self.dismissed.pop(pane_id)
         log.info("pane %s is %s; reviving its dismissed mirror", pane_id, herdr_status)
         if pane is None:
-            pane = AgentPane(pane_id, dismissed.workspace_label, dismissed.app, herdr_status,
-                             dismissed.size, dismissed.workspace_id, dismissed.cwd,
-                             terminal_id=dismissed.terminal_id)
+            pane = dismissed.as_pane(agent or dismissed.app, herdr_status)
         self._pane_present(pane)
         return True

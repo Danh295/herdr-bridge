@@ -121,7 +121,8 @@ class MirrorProcess:
         self.dir = tempfile.mkdtemp(prefix="mir")
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.herdr = herdr or self._fake_herdr()
-        args = [sys.executable, *(["-c", SLOW_START] if slow_start else [MIRROR]), "--herdr", self.herdr, "--socket", "/sock/for/test",
+        program = ["-c", SLOW_START] if slow_start else [MIRROR]
+        args = [sys.executable, *program, "--herdr", self.herdr, "--socket", "/sock/for/test",
                 "--terminal", terminal]
         if state is not None:  # None: a shell pane's mirror, with no app and no status
             args += ["--app", "claude", "--state", state]

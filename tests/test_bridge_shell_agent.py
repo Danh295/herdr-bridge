@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 
 from herdr_bridge.bridge import Bridge
-from herdr_bridge.ports import (AgentPane, ListingComplete, PanePresent, Size, StatusChanged)
+from herdr_bridge.ports import ListingComplete, MirrorEnded, PanePresent, StatusChanged
 from tests.fakes import AnchorFakeCore, FakeCore, FakeHerdr, play
 from tests.test_bridge_shells import shell
 
@@ -94,6 +94,15 @@ class LaterAgentStartsWithoutAnAgentDetectedEvent(unittest.TestCase):
         s.handle(StatusChanged("w1:p1", "working", "claude"))
         self.assertEqual(s.bridge.mirrors, {"w1:p1": "t1"})
         self.assertEqual(s.core.statuses["t1"], [("working", "claude")])
+
+
+    def test_a_dismissed_mirror_revives_for_the_agent_its_status_names(self):
+        s = Setup(agent("claude", "idle"))
+        s.core.end_mirror("t1")  # closed from the app
+        s.handle(MirrorEnded("t1", "killed"), StatusChanged("w1:p1", "blocked", "codex"))
+        m = s.mirror()
+        self.assertEqual((m.name, m.app, m.state), ("personal.portfolio.codex", "codex", "blocked"))
+        self.assertEqual(len(s.core.created), 2)
 
 
 class ARestartedBridgeKeepsAnyLiveMirrorOfAnExistingPane(unittest.TestCase):
