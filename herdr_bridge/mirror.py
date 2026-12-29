@@ -326,13 +326,6 @@ def run(argv_inner, env, state, app, control=None) -> int:
     out_fd, in_fd = sys.stdout.fileno(), sys.stdin.fileno()
     saved_attrs = termios.tcgetattr(in_fd) if os.isatty(in_fd) else None
 
-    pid, master = pty.fork()
-    if pid == 0:
-        try:
-            os.execve(argv_inner[0], argv_inner, env)
-        finally:
-            os._exit(127)
-
     try:
         grace = float(os.environ.get("HERDR_BRIDGE_ATTACH_GRACE", ATTACH_GRACE))
     except ValueError:
@@ -341,6 +334,18 @@ def run(argv_inner, env, state, app, control=None) -> int:
         policy = SizePolicy(_winsize(out_fd), grace=grace)
     except OSError:  # not a terminal (tests): nothing to follow
         policy = SizePolicy(HEADLESS, grace=grace)
+
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            # Sized before the attach starts: herdr's attach exits at once ("zero-sized grid",
+            # code 1) if it reads its terminal before the parent gets to sizing it.
+            cols, rows = policy.target()
+            if cols > 0 and rows > 0:
+                fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.execve(argv_inner[0], argv_inner, env)
+        finally:
+            os._exit(127)
     applied = []
 
     def apply_size():

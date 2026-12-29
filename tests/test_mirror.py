@@ -65,6 +65,17 @@ print("size=ready", flush=True)
 while True: time.sleep(60)
 """
 
+# Runs the mirror program with its control-socket bind (done before its first resize) slowed
+# down, as a busy machine can: the inner attach must not see a size-less terminal meanwhile.
+SLOW_START = """
+import sys, time
+import herdr_bridge.mirror as m
+bind = m._bind_control
+m._bind_control = lambda path: (time.sleep(0.5), bind(path))[1]
+m.main(sys.argv[1:])
+"""
+REPO = str(Path(__file__).resolve().parent.parent)
+
 HC_KILL_ESCALATES = 1.0  # seconds from hc's hangup to its SIGKILL
 
 
@@ -106,11 +117,11 @@ class MirrorProcess:
     """The mirror program running in a pty of a given size, driven like the hc terminal would."""
 
     def __init__(self, test, cols=100, rows=30, control=None, terminal="t1", state="blocked",
-                 herdr=None, env=None, takeover=False):
+                 herdr=None, env=None, takeover=False, slow_start=False):
         self.dir = tempfile.mkdtemp(prefix="mir")
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.herdr = herdr or self._fake_herdr()
-        args = [sys.executable, MIRROR, "--herdr", self.herdr, "--socket", "/sock/for/test",
+        args = [sys.executable, *(["-c", SLOW_START] if slow_start else [MIRROR]), "--herdr", self.herdr, "--socket", "/sock/for/test",
                 "--terminal", terminal]
         if state is not None:  # None: a shell pane's mirror, with no app and no status
             args += ["--app", "claude", "--state", state]
@@ -120,8 +131,9 @@ class MirrorProcess:
             args += ["--takeover"]
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            try:
-                os.execve(sys.executable, args, dict(os.environ, **(env or {})))
+            try:  # sized from the start, as hc's terminal is
+                fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+                os.execve(sys.executable, args, dict(os.environ, PYTHONPATH=REPO, **(env or {})))
             finally:
                 os._exit(127)
         self.resize(cols, rows)
@@ -213,6 +225,13 @@ class MirrorProgram(unittest.TestCase):
         self.assertTrue(m.pump(lambda o: b"size=40 120" in o))
         m.resize(70, 20)
         self.assertTrue(m.pump(lambda o: b"size=20 70" in o))
+
+    def test_the_inner_attach_never_sees_a_size_less_terminal_however_slow_the_mirror_starts(self):
+        # herdr's attach exits at once (code 1, "zero-sized grid") on a 0x0 terminal
+        m = MirrorProcess(self, cols=91, rows=27, control=self.sock(), slow_start=True)
+        self.assertTrue(m.pump(lambda o: b"size=" in o))
+        first = m.out.split(b"size=", 1)[1].split(b"\r", 1)[0]
+        self.assertEqual(first, b"27 91")
 
     def test_input_reaches_the_inner_program(self):
         m = MirrorProcess(self)
