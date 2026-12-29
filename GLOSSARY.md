@@ -57,7 +57,7 @@ The agent state a mirror announces to the apps; only mirrors with one are listed
 _Avoid_: OSC state, badge
 
 **Dismissed mirror**:
-A mirror that ended without the bridge asking, usually closed from an app; the pane itself keeps running. It stays gone until its pane's agent next becomes blocked or done, or, for a shell pane, until an agent starts in it.
+A mirror that ended without the bridge asking, usually closed from an app; the pane itself keeps running. It stays gone until its pane's agent next becomes blocked or done, another agent starts in the pane (any agent, for a shell pane or once its agent exited), or the bridge restarts. It comes back named and announced for the agent running then.
 _Avoid_: hidden, muted
 
 **Adoption**:

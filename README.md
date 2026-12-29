@@ -32,8 +32,8 @@ Unofficial community plugin, not affiliated with the herdr project.
 - One app Space per herdr workspace (also one with only shell panes), named after the workspace,
   holding that workspace's mirrors arranged as in the TUI. Spaces you made yourself are never changed.
 - In the app, **Close terminal** on a mirror only dismisses it: the real agent keeps running, and the
-  mirror comes back the next time that agent is blocked or done (a shell's, when the bridge
-  restarts). **Stop** sends the agent's stop key (Esc or Ctrl+C), which reaches the real agent and
+  mirror comes back the next time that agent is blocked or done, or when another agent starts in
+  the pane (a shell's, when an agent starts in it, or when the bridge restarts). **Stop** sends the agent's stop key (Esc or Ctrl+C), which reaches the real agent and
   interrupts it.
 
 ## Requirements

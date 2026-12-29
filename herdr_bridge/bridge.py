@@ -194,7 +194,7 @@ class Bridge:
             else:
                 self._push_status(tracked, inbox_state(herdr_status))
         elif pane_id in self.dismissed:
-            self._maybe_revive(pane_id, herdr_status, agent=agent)
+            self._maybe_revive(pane_id, herdr_status, agent)
 
     def _push_status(self, tracked, state):
         """Announce `state` on the mirror unless it already shows it. A failed push is logged and
@@ -293,9 +293,11 @@ class Bridge:
         # restarting reuses it. A different agent replaces it (hc can't rename a terminal), so
         # the phone shows the right name and app.
         if pane.pane_id in self.dismissed:
-            if pane.agent is None or not self._maybe_revive(pane.pane_id, pane.status, pane):
-                log.info("pane %s not mirrored: its mirror was dismissed (waits for %s)", pane.pane_id,
-                         "blocked or done" if self.dismissed[pane.pane_id].app else "a bridge restart")
+            dismissed = self.dismissed[pane.pane_id]
+            dismissed.terminal_id = pane.terminal_id or dismissed.terminal_id
+            if not self._maybe_revive(pane.pane_id, pane.status, pane.agent, pane):
+                log.info("pane %s not mirrored: its mirror was dismissed (waits for %s)",
+                         pane.pane_id, _revival_wait(dismissed))
                 return
         tracked = self.tracked.get(pane.pane_id)
         if tracked is not None:
@@ -592,7 +594,7 @@ class Bridge:
         else:
             why = "ended" + (f" ({ended.reason})" if ended.reason else "")
         log.info("mirror %s of pane %s %s; dismissed until %s", address, tracked.pane_id, why,
-                 "blocked or done" if tracked.app else "a bridge restart")
+                 _revival_wait(tracked))
         try:
             self.core.stop_anchor(address)  # its hc attach ends anyway; this keeps it from restarting
         except Exception:
@@ -608,17 +610,33 @@ class Bridge:
         self.dismissed[tracked.pane_id] = tracked
         self._sync_spaces()
 
-    def _maybe_revive(self, pane_id, herdr_status, pane=None, agent=None):
-        """Blocked or done ends a dismissal and recreates the mirror (same naming rules, via
-        the normal creation path), for `agent` if a status named one (what runs in the pane
-        now), else the agent it had; anything else leaves it dismissed. True if revived."""
-        if inbox_state(herdr_status) not in ("blocked", "done"):
+    def _maybe_revive(self, pane_id, herdr_status, agent, pane=None):
+        """A dismissed mirror comes back when an agent starts in its pane (any agent after a
+        shell, a different one after an agent), or when its agent is blocked or done. It is made
+        for the agent running now (same naming rules, via the normal creation path), with the
+        pane's current terminal. Anything else leaves it dismissed. True if revived.
+        `agent` None with status unknown is herdr's "no agent here": the mirror's agent exited,
+        so the next agent named, even the same one, counts as starting."""
+        dismissed = self.dismissed[pane_id]
+        if agent is None:
+            if herdr_status == "unknown":
+                dismissed.app = None
+                return False
+            agent = dismissed.app  # a status that names no agent is about the one it had
+            if agent is None:
+                return False  # a shell's status: no agent to bring it back as
+        if agent == dismissed.app and inbox_state(herdr_status) not in ("blocked", "done"):
             return False
-        if pane is None and self.dismissed[pane_id].app is None:
-            return False  # made for a shell: no agent known to revive it as, so it waits
-        dismissed = self.dismissed.pop(pane_id)
-        log.info("pane %s is %s; reviving its dismissed mirror", pane_id, herdr_status)
-        if pane is None:
-            pane = dismissed.as_pane(agent or dismissed.app, herdr_status)
+        del self.dismissed[pane_id]
+        log.info("pane %s runs %s (%s); bringing back its dismissed mirror", pane_id, agent,
+                 herdr_status)
+        if pane is None or pane.agent != agent:
+            pane = dismissed.as_pane(agent, herdr_status, self.places.get(pane_id))
         self._pane_present(pane)
         return True
+
+
+def _revival_wait(dismissed) -> str:
+    """What a dismissed mirror waits for, for the logs."""
+    return (f"{dismissed.app} blocked or done, or another agent starting" if dismissed.app
+            else "an agent starting in the pane")
