@@ -82,6 +82,27 @@ class OneMirrorAcrossShellAndAgentLive(unittest.TestCase):
         # named for claude: the first pane's mirror holds the plain name, so this one is cut + "-2"
         self.assertRegex(record["name"], r"\.cl(a(u(de?)?)?)?-2$")
 
+    def test_a_killed_agent_mirror_returns_when_its_agent_leaves_and_starts_again(self):
+        self.ws.split()
+        shell = lambda: next((p for p in self.bridge.mirrors if p != self.ws.pane_id), None)
+        self.assertTrue(wait_until(lambda: shell() is not None, 15))
+        pane_id = shell()
+        old = self.bridge.mirrors[pane_id]
+        self.report(pane_id, "claude", "working")
+        self.assertTrue(wait_until(lambda: self.status(old).get("app") == "claude", 5))
+        self.core.call("terminal.kill", {"terminal": old})
+        self.assertTrue(wait_until(lambda: pane_id in self.bridge.dismissed, 5))
+        # (the CLI wants the pane id before the options, unlike its usage line)
+        self.ws.herdr("pane", "release-agent", pane_id, "--source", "herdr-bridge-test",
+                      "--agent", "claude")
+        self.assertFalse(wait_until(lambda: pane_id in self.bridge.mirrors, 2))
+
+        self.report(pane_id, "claude", "working")  # the same agent, starting again
+        self.assertTrue(wait_until(lambda: pane_id in self.bridge.mirrors, 5),
+                        list(self.bridge.dismissed))
+        new = self.bridge.mirrors[pane_id]
+        self.assertTrue(wait_until(lambda: self.status(new).get("state") == "working", 5))
+
     def test_a_different_agent_taking_a_pane_over_ends_with_a_live_mirror_for_it(self):
         old = self.bridge.mirrors[self.ws.pane_id]
         time.sleep(1.5)

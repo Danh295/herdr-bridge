@@ -16,13 +16,14 @@ def agent(name="claude", status="working", pane_id="w1:p1", terminal_id="t-5"):
 class Setup:
     """A bridge whose mirror of w1:p1 (t1, made for `first`) was closed from the app."""
 
-    def __init__(self, first=None):
+    def __init__(self, first=None, close=True):
         self.core = AnchorFakeCore()
         self.herdr = FakeHerdr([], session="personal")
         self.bridge = Bridge(self.herdr, self.core)
         self.core.set_mirror_ended_handler(self.bridge.handle)
         self.handle(PanePresent(first or shell()))
-        self.core.end_mirror("t1")
+        if close:
+            self.core.end_mirror("t1")
 
     def handle(self, *events):
         for e in events:
@@ -72,6 +73,12 @@ class ADismissedShellMirror(unittest.TestCase):
         self.assertEqual((m.name, m.app, m.state, m.terminal_id),
                          ("personal.portfolio.codex", "codex", "working", "t-5"))
 
+    def test_the_last_status_of_an_agent_leaving_does_not_bring_it_back(self):
+        # herdr names the released agent in its last status event (status unknown)
+        s = Setup()
+        s.handle(StatusChanged("w1:p1", "unknown", "claude"))
+        self.assertEqual(s.created(), 1)
+
     def test_closing_the_pane_clears_the_dismissal(self):
         s = Setup()
         s.handle(PaneClosed("w1:p1"), StatusChanged("w1:p1", "working", "claude"))
@@ -82,6 +89,21 @@ class ADismissedShellMirror(unittest.TestCase):
 class ADismissedAgentMirror(unittest.TestCase):
     def setUp(self):
         self.s = Setup(agent("claude", "working"))
+
+    def test_its_agent_leaving_as_herdr_reports_it_then_starting_again_brings_it_back(self):
+        # herdr's last status event for a released agent still names it
+        self.s.handle(StatusChanged("w1:p1", "unknown", "claude"))
+        self.assertEqual(self.s.created(), 1)
+        self.s.handle(StatusChanged("w1:p1", "working", "claude"))
+        self.assertEqual(self.s.created(), 2)
+
+    def test_a_late_agent_detected_for_an_agent_already_gone_does_not_bring_it_back(self):
+        # herdr's agent-detected is read against a snapshot taken after the agent left
+        self.s.handle(StatusChanged("w1:p1", "unknown", "claude"),
+                      PanePresent(agent("claude", "unknown")))
+        self.assertEqual(self.s.created(), 1)
+        self.s.handle(StatusChanged("w1:p1", "working", "claude"))
+        self.assertEqual(self.s.created(), 2)
 
     def test_its_agent_exiting_keeps_it_gone(self):
         self.s.handle(StatusChanged("w1:p1", "unknown"), PanePresent(shell()))
@@ -100,6 +122,20 @@ class ADismissedAgentMirror(unittest.TestCase):
         self.s.handle(StatusChanged("w1:p1", "working", "codex"))
         m = self.s.mirror()
         self.assertEqual((m.name, m.app, m.state), ("personal.portfolio.codex", "codex", "working"))
+
+    def test_its_agent_exiting_before_the_close_makes_the_same_agent_starting_bring_it_back(self):
+        s = Setup(agent("claude", "working"), close=False)
+        s.handle(StatusChanged("w1:p1", "unknown"))  # claude exits; the mirror stays (idle)
+        s.core.end_mirror("t1")
+        s.handle(StatusChanged("w1:p1", "working", "claude"))
+        self.assertEqual((s.mirror().app, s.mirror().state), ("claude", "working"))
+
+    def test_its_agent_seen_gone_by_a_snapshot_before_the_close_counts_as_exited(self):
+        s = Setup(agent("claude", "working"), close=False)
+        s.handle(PanePresent(shell()))
+        s.core.end_mirror("t1")
+        s.handle(StatusChanged("w1:p1", "working", "claude"))
+        self.assertEqual(s.created(), 2)
 
     def test_its_own_agent_working_or_idle_keeps_it_gone(self):
         self.s.handle(StatusChanged("w1:p1", "working", "claude"), StatusChanged("w1:p1", "idle", "claude"))
