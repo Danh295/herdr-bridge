@@ -177,7 +177,7 @@ def status_event(pane_id: str, msg: dict) -> Optional[StatusChanged]:
     data = msg.get("data") or {}
     if msg.get("event") != "pane.agent_status_changed" or not data.get("agent_status"):
         return None
-    return StatusChanged(data.get("pane_id") or pane_id, data["agent_status"])
+    return StatusChanged(data.get("pane_id") or pane_id, data["agent_status"], data.get("agent") or None)
 
 
 class HerdrError(RuntimeError):
@@ -354,7 +354,8 @@ class HerdrSocket(HerdrPort):
         except (HerdrError, OSError, ValueError, KeyError):
             log.warning("could not read current status of pane %s", pane_id)
             return
-        self._out.put(StatusChanged(pane_id, pane.get("agent_status") or "unknown"))
+        self._out.put(StatusChanged(pane_id, pane.get("agent_status") or "unknown",
+                                    pane.get("agent") or None))
 
     def _pump_status(self, pane_id, sub, stream):
         try:

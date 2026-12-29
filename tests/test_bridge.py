@@ -70,11 +70,12 @@ class AgentPanePresentAtStart(unittest.TestCase):
 
 
 class PaneLifecycle(unittest.TestCase):
-    def test_a_pane_that_becomes_an_agent_pane_later_gets_a_mirror(self):
+    def test_a_pane_that_becomes_an_agent_pane_later_keeps_its_mirror_with_the_agents_status(self):
         core = run([pane("w1:p2", agent=None, status="unknown"), pane("w1:p2", agent="claude")])
 
-        [m] = core.mirrors.values()
-        self.assertEqual((m.pane_id, m.app), ("w1:p2", "claude"))
+        [(address, m)] = core.mirrors.items()
+        self.assertEqual(m.pane_id, "w1:p2")
+        self.assertEqual(core.statuses[address][-1][1], "claude")
 
     def test_closing_a_pane_removes_its_mirror(self):
         core = run([pane("w1:p1"), pane("w1:p2", label="other"), PaneClosed("w1:p1")])

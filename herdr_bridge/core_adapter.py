@@ -205,8 +205,10 @@ class HcConnect(CorePort):
             # re-checked here: removals never rest on the server-side filter alone
             if labels.get("source") != SOURCE or labels.get("herdr_session") != session:
                 continue
+            status = t.get("status") if isinstance(t.get("status"), dict) else {}
             out.append(MirrorInfo(t["address"], t.get("name") or "", labels.get("herdr_pane", ""),
-                                  t.get("state") == "live", labels.get("mirror_version", "")))
+                                  t.get("state") == "live", labels.get("mirror_version", ""),
+                                  status.get("app") or None))
         return out
 
     def get(self, terminal: str) -> dict:

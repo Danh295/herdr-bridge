@@ -83,9 +83,12 @@ class LayoutChanged:
 
 @dataclass(frozen=True)
 class StatusChanged:
-    """A pane's agent status changed (herdr status: working|blocked|done|idle|unknown). Ticket 05."""
+    """A pane's agent status changed (herdr status: working|blocked|done|idle|unknown). Ticket 05.
+    `agent` is the agent herdr names with it (None: none named). herdr's agent-detected event
+    fires once per pane, so a later agent starting in the pane is known only from this."""
     pane_id: str
     status: str
+    agent: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +132,8 @@ class MirrorInfo:
     pane_id: str  # its herdr_pane label
     live: bool    # False: finished (exited/killed but not yet removed)
     version: str = ""  # its mirror_version label ("" if none)
+    # the agent of the Inbox status it announces now (hc's `status.app`); None: it has none
+    app: Optional[str] = None
 
 
 @dataclass(frozen=True)

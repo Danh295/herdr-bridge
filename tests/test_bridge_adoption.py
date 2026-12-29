@@ -254,6 +254,16 @@ class SessionMirrorsFilter(unittest.TestCase):
         self.assertEqual(core.session_mirrors("s"), [MirrorInfo("t1", "a", "w1:p1", True),
                                                      MirrorInfo("t2", "b", "w1:p1", False)])
 
+    def test_the_app_of_the_status_it_announces_is_reported(self):
+        core = HcConnect.__new__(HcConnect)
+        mine = {"source": "herdr-tui", "herdr_session": "s", "herdr_pane": "w1:p1"}
+        core.list_mirrors = lambda labels, include_finished=True: [
+            {"address": "t1", "state": "live", "labels": mine,
+             "status": {"app": "claude", "state": "idle"}},
+            {"address": "t2", "state": "live", "labels": mine, "status": None}]
+
+        self.assertEqual([m.app for m in core.session_mirrors("s")], ["claude", None])
+
 
 if __name__ == "__main__":
     unittest.main()

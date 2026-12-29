@@ -43,8 +43,9 @@ class TrackedPane:
     pane_id: str
     address: str  # hc address of the mirror
     name: str
-    # The agent the mirror was made for; None: made for a shell pane, and then it never gets a
-    # status (it keeps an agent's after that agent exits, as "idle").
+    # The agent whose Inbox status the mirror announces. None: no agent has run in the pane since
+    # the mirror was made for it as a shell pane, so it has no status. The first agent sets it
+    # (in place: same address and name); it stays after that agent exits (shown as idle).
     app: Optional[str]
     # Inbox state the mirror last announced (the one the bridge knows of); None: never any
     state: Optional[str] = "idle"
@@ -162,7 +163,7 @@ class Bridge:
         elif isinstance(event, AnchorDied):
             self._anchor_died(event.address)
         elif isinstance(event, StatusChanged):
-            self._status_changed(event.pane_id, event.status)
+            self._status_changed(event.pane_id, event.status, event.agent)
         elif isinstance(event, ListingComplete):
             self._listing_complete()
         elif isinstance(event, MirrorEnded):
@@ -177,9 +178,19 @@ class Bridge:
             self.workspace_labels[event.workspace_id] = event.label
             self._sync_spaces()
 
-    def _status_changed(self, pane_id, herdr_status):
+    def _status_changed(self, pane_id, herdr_status, agent=None):
+        """`agent` is how a later agent starting in the pane is noticed: herdr's agent-detected
+        event fires only for the pane's first."""
         tracked = self.tracked.get(pane_id)
         if tracked is not None:
+            if agent and tracked.app not in (None, agent):  # a different agent took the pane over
+                self._pane_present(AgentPane(
+                    pane_id, tracked.workspace_label, agent, herdr_status, tracked.size,
+                    tracked.workspace_id, tracked.cwd, place=self.places.get(pane_id),
+                    terminal_id=tracked.terminal_id))
+                return
+            if agent and tracked.app is None:
+                self._gain_agent(tracked, agent)
             self._push_status(tracked, inbox_state(herdr_status))
         elif pane_id in self.dismissed:
             self._maybe_revive(pane_id, herdr_status)
@@ -187,7 +198,8 @@ class Bridge:
     def _push_status(self, tracked, state):
         """Announce `state` on the mirror unless it already shows it. A failed push is logged and
         not recorded, so the next change tries again. A mirror made for a shell pane never gets
-        one: any status would list it in the Inbox (and none can be cleared)."""
+        one until an agent runs in its pane: any status lists it in the Inbox (and none can be
+        cleared)."""
         if tracked.app is None or state == tracked.state:
             return
         try:
@@ -275,7 +287,8 @@ class Bridge:
         moved = pane.place is not None and pane.place != self.places.get(pane.pane_id)
         if moved:
             self.places[pane.pane_id] = pane.place
-        # A pane whose agent is gone (back to a shell) keeps its mirror, and the same agent
+        # One mirror across shell -> agent -> shell: the pane's first agent gains a status on its
+        # mirror in place, a pane whose agent is gone keeps its mirror (idle), and the same agent
         # restarting reuses it. A different agent replaces it (hc can't rename a terminal), so
         # the phone shows the right name and app.
         if pane.pane_id in self.dismissed:
@@ -286,7 +299,9 @@ class Bridge:
         tracked = self.tracked.get(pane.pane_id)
         if tracked is not None:
             # A shell pane keeps whatever mirror it has (its agent's, after the agent exits).
-            if pane.agent is None or tracked.app == pane.agent:
+            if pane.agent is None or tracked.app in (None, pane.agent):
+                if pane.agent is not None and tracked.app is None:
+                    self._gain_agent(tracked, pane.agent)
                 tracked.terminal_id = pane.terminal_id or tracked.terminal_id
                 self._resize_anchor(pane.pane_id, pane.inner_size)
                 # the agent exited: the kept mirror must not keep a stale status
@@ -333,6 +348,15 @@ class Bridge:
         self._sync_spaces()
         log.info("mirror %s (%s) for pane %s at %dx%d (%s)", name, address, pane.pane_id,
                  spec.size.cols, spec.size.rows, spec.state or "shell, no status")
+
+    def _gain_agent(self, tracked, agent):
+        """The pane's first agent since its mirror was made for a shell: the mirror announces
+        its status from now on, keeping its address and (`.shell`) name, so a phone viewing it
+        stays."""
+        log.info("pane %s now runs %s; mirror %s keeps its address and name and gains its status",
+                 tracked.pane_id, agent, tracked.address)
+        tracked.app = agent
+        tracked.state = ""  # unknown: the next push always announces
 
     def _pane_closed(self, pane_id, sync_spaces=True):
         tracked = self.tracked.pop(pane_id, None)
@@ -435,10 +459,12 @@ class Bridge:
         for extra in extras:
             log.info("removing duplicate leftover mirror %s of pane %s", extra.address, pane.pane_id)
             self._remove_leftover(extra)
-        # state "" = unknown: the first push always announces the pane's current status
-        # (None for a shell pane: its mirror never gets one)
-        tracked = TrackedPane(pane.pane_id, keep.address, keep.name, pane.agent,
-                              state=None if pane.agent is None else "",
+        # Kept whatever it was made for. Its app: the pane's agent now, else the one whose status
+        # it still announces (then shown idle); none for a mirror that never had a status.
+        # state "" = unknown: the first push always announces the pane's current status.
+        app = pane.agent or keep.app
+        tracked = TrackedPane(pane.pane_id, keep.address, keep.name, app,
+                              state=None if app is None else "",
                               size=pane.inner_size, workspace_label=pane.workspace_label,
                               workspace_id=pane.workspace_id, cwd=pane.cwd,
                               terminal_id=pane.terminal_id)

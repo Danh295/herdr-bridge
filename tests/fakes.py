@@ -74,11 +74,20 @@ class FakeCore(CorePort):
     def session_mirrors(self, session):
         """Live mirrors this fake created (for `session`), plus `self.leftovers` (MirrorInfo seeded
         by a test: finished ones, orphans, other sessions' - filter those by `leftover_sessions`)."""
-        live = [MirrorInfo(a, s.name, s.pane_id, True, s.labels.get("mirror_version", ""))
+        live = [MirrorInfo(a, s.name, s.pane_id, True, s.labels.get("mirror_version", ""),
+                           self.announced_app(a))
                 for a, s in self.mirrors.items()
                 if s.labels.get("herdr_session") == session]
         return live + [m for m in self.leftovers
                        if self.leftover_sessions.get(m.address, session) == session]
+
+    def announced_app(self, address):
+        """The app of the status a live mirror announces now, as hc reports it (None: none)."""
+        pushed = self.statuses.get(address)
+        if pushed:
+            return pushed[-1][1]
+        spec = self.mirrors[address]
+        return spec.app if spec.state is not None else None
 
     def set_mirror_ended_handler(self, handler):
         self.on_mirror_ended = handler

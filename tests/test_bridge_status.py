@@ -113,7 +113,13 @@ class StatusEventParsing(unittest.TestCase):
         msg = {"event": "pane.agent_status_changed",
                "data": {"agent": "claude", "agent_status": "blocked", "pane_id": "w4:p1"}}
 
-        self.assertEqual(status_event("w4:p1", msg), StatusChanged("w4:p1", "blocked"))
+        self.assertEqual(status_event("w4:p1", msg), StatusChanged("w4:p1", "blocked", "claude"))
+
+    def test_a_per_pane_message_naming_no_agent_has_none(self):
+        msg = {"event": "pane.agent_status_changed",
+               "data": {"agent": None, "agent_status": "unknown", "pane_id": "w4:p1"}}
+
+        self.assertEqual(status_event("w4:p1", msg), StatusChanged("w4:p1", "unknown", None))
 
     def test_other_messages_are_ignored(self):
         self.assertIsNone(status_event("w4:p1", {"event": "pane.updated", "data": {}}))
