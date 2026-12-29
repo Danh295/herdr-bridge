@@ -56,6 +56,32 @@ class OneMirrorAcrossShellAndAgentLive(unittest.TestCase):
         self.assertTrue(self.core.get(address)["name"].endswith(".shell"))
         self.assertEqual(self.core.get(address)["state"], "live")
 
+    def test_a_killed_shell_mirror_stays_gone_until_an_agent_starts_in_its_pane(self):
+        self.ws.split()
+        shell = lambda: next((p for p in self.bridge.mirrors if p != self.ws.pane_id), None)
+        self.assertTrue(wait_until(lambda: shell() is not None, 15))
+        pane_id = shell()
+        old = self.bridge.mirrors[pane_id]
+        time.sleep(1.5)  # the shell's first status report lands
+        self.core.call("terminal.kill", {"terminal": old})  # as if closed from the app
+        self.assertTrue(wait_until(lambda: pane_id in self.bridge.dismissed, 5))
+        self.assertFalse(wait_until(lambda: pane_id in self.bridge.mirrors, 4))
+
+        start = time.time()
+        self.report(pane_id, "claude", "working")
+        self.assertTrue(wait_until(lambda: pane_id in self.bridge.mirrors, 5),
+                        list(self.bridge.dismissed))
+        print(f"\n  dismissed shell -> agent: mirror back after {time.time() - start:.2f} s")
+        new = self.bridge.mirrors[pane_id]
+        self.assertNotEqual(new, old)
+        self.assertTrue(wait_until(lambda: self.status(new).get("app") == "claude", 5))
+        time.sleep(3)
+        self.assertEqual(self.bridge.mirrors.get(pane_id), new, list(self.bridge.dismissed))
+        record = self.core.get(new)
+        self.assertEqual(record["state"], "live")
+        # named for claude: the first pane's mirror holds the plain name, so this one is cut + "-2"
+        self.assertRegex(record["name"], r"\.cl(a(u(de?)?)?)?-2$")
+
     def test_a_different_agent_taking_a_pane_over_ends_with_a_live_mirror_for_it(self):
         old = self.bridge.mirrors[self.ws.pane_id]
         time.sleep(1.5)
