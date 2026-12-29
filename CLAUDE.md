@@ -15,8 +15,9 @@ findings) before working. Local, untracked notes (not in the public repo): the c
   that session's `HERDR_SOCKET_PATH`; Python 3 stdlib only (ADR 0002).
 - Per pane, **agent pane** or **shell pane**: one **mirror** (hc terminal running `herdr terminal
   attach <terminal_id>`). An agent pane's mirror announces its **Inbox status** via OSC 7501; one
-  made for a shell pane announces none, so it is listed in its Space and not in the Inbox (a
-  shell pane keeps its agent's mirror, idle, after the agent exits). Only without
+  made for a shell pane announces none, so it is listed in its Space and not in the Inbox. One
+  mirror per pane across shell -> agent -> shell: the pane's first agent gains a status on it in
+  place, it stays (idle) after the agent exits, and only a different agent replaces it. Only without
   laptop focus detection (not macOS) also one **anchor** (an `hc attach` viewer in a pty sized to
   the pane's inner size, resized on herdr `layout.updated`).
 - The mirror program chooses the agent's size: the TUI pane's while anything but Herdr.app is in

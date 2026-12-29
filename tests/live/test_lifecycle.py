@@ -99,7 +99,8 @@ class BridgeFollowsLifecycle(unittest.TestCase):
 
         pane_id = new_pane(ws)
         self._wait(lambda: pane_id in bridge.mirrors)  # a shell pane gets a mirror too
-        self.assertTrue(core.get(bridge.mirrors[pane_id])["name"].endswith(".shell"))
+        shell_mirror = bridge.mirrors[pane_id]
+        self.assertTrue(core.get(shell_mirror)["name"].endswith(".shell"))
         ws.herdr("pane", "run", pane_id, FAKE_AGENT)
         ws.herdr("pane", "report-agent", "--source", "herdr-bridge-test", "--agent", "claude",
                  "--state", "working", pane_id)
@@ -107,7 +108,9 @@ class BridgeFollowsLifecycle(unittest.TestCase):
         address = bridge.mirrors[pane_id]
         labels = {"herdr_pane": pane_id}
         self.assertEqual([m["address"] for m in core.list_mirrors(labels)], [address])
-        self.assertTrue(core.get(address)["name"].endswith("-2"))  # same workspace + agent
+        # the shell's mirror gained the agent's status in place: same address, same name
+        self.assertEqual(address, shell_mirror)
+        self.assertTrue(core.get(address)["name"].endswith(".shell"))
 
         ws.herdr("pane", "close", pane_id)
         self._wait(lambda: pane_id not in bridge.mirrors)
