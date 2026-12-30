@@ -61,7 +61,7 @@ A mirror that ended without the bridge asking, usually closed from an app; the p
 _Avoid_: hidden, muted
 
 **Adoption**:
-A starting bridge taking ownership of mirrors left by an earlier bridge for panes that still exist.
+A starting bridge taking ownership of mirrors left by an earlier bridge for panes that still exist. A running bridge does the same with its own mirrors when herdr-core comes back after a restart.
 _Avoid_: reattach, recovery
 
 **Space**:

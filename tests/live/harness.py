@@ -60,6 +60,7 @@ def guard_user_spaces(test: unittest.TestCase):
     before = user_part(core.doc_get("herdr-app")[1])
 
     def check():
+        core.reconnect()  # a test may have restarted herdr-core since (ticket 08)
         for _ in range(5):
             version, value = core.doc_get("herdr-app")
             if not value or not any(is_test_space(s) for s in value.get("spaces", [])):
