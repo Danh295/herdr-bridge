@@ -67,9 +67,12 @@ class StreamingHerdr(FakeHerdr):
         for e in events:
             self._stream.put(PanePresent(e) if isinstance(e, AgentPane) else e)
 
+    hold_relist = False  # True: relist() is asked but herdr doesn't answer (yet)
+
     def relist(self):
         self.relists += 1
-        self.send(*self._listing())
+        if not self.hold_relist:
+            self.send(*self._listing())
 
     def close(self):
         self.send(SocketClosed())

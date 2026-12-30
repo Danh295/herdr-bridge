@@ -387,6 +387,12 @@ class SpaceSync:
         self.resized = set()  # by the last sync(): addresses of the terminals it added, or whose block it resized
         self._addresses = set()  # every mirror address this bridge put in a Space
 
+    def forget_addresses(self) -> None:
+        """Forget the mirror addresses put in Spaces so far, as a starting bridge knows none: after
+        herdr-core comes back the bridge takes its mirrors up again one by one, and a block whose
+        mirror is not taken up yet must not count as dead before every pane is listed."""
+        self._addresses = set()
+
     @property
     def state_path(self) -> Path:
         return state_dir() / self.state_name

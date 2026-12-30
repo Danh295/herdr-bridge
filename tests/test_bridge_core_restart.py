@@ -5,7 +5,8 @@ import unittest
 from dataclasses import replace
 
 from herdr_bridge.bridge import Bridge
-from herdr_bridge.ports import MirrorEnded, MirrorInfo, PaneClosed, StatusChanged
+from herdr_bridge.ports import (AppPresence, MirrorEnded, MirrorInfo, PaneClosed, Size,
+                                StatusChanged)
 from herdr_bridge.spaces import DOC
 from tests.fakes import FakeCore, StreamingHerdr, start, wait_until
 from tests.test_bridge_shell_agent import agent
@@ -16,6 +17,10 @@ RETRY = 0.02
 
 def blocks(core):
     """Every block's terminal address in the Spaces doc."""
+    return blocks_of(core.docs.get(DOC, (0, None))[1])
+
+
+def blocks_of(value):
     out = []
 
     def walk(node):
@@ -25,7 +30,7 @@ def blocks(core):
                 out.append(content["terminal"])
             for child in node.get("children") or []:
                 walk(child)
-    for space in (core.docs.get(DOC, (0, None))[1] or {}).get("spaces", []):
+    for space in (value or {}).get("spaces", []):
         for tab in space.get("tabs", []):
             walk(tab.get("root"))
     return out
@@ -175,6 +180,93 @@ class AMirrorDismissedBeforeHerdrCoreWentAway(unittest.TestCase):
         self.assertTrue(wait_until(lambda: r.bridge.mirrors == {"w1:p1": "t1"}))
         self.assertNotIn("w1:p2", r.bridge.dismissed)
         self.assertNotIn("w1:p2", r.herdr.tracked)
+
+
+class TheSpacesWhileTakingUpMirrorsAgain(unittest.TestCase):
+    """Until herdr has listed every pane again, no block of a mirror not taken up yet goes, so
+    a re-adoption doesn't rebuild the Space block by block (and lose the app's arrangement)."""
+
+    def check(self, app_open):
+        r = Running(self, [shell("w1:p1"), shell("w1:p2"), shell("w1:p3")])
+        if app_open:
+            r.herdr.send(AppPresence(True))
+        r.lose_core()
+        writes = len(r.core.doc_writes)
+        r.core_back()
+        self.assertTrue(wait_until(lambda: len(r.bridge.mirrors) == 3))
+        wait_until(lambda: False, 5 * RETRY)
+        for _, value in r.core.doc_writes[writes:]:
+            self.assertEqual(sorted(blocks_of(value)), ["t1", "t2", "t3"])
+
+    def test_keep_every_block_while_the_app_runs(self):
+        self.check(app_open=True)
+
+    def test_keep_every_block_without_the_app(self):
+        self.check(app_open=False)
+
+
+class ADismissedAgentMirrorWhoseAgentIsDone(unittest.TestCase):
+    """It returns when its agent next becomes blocked or done; herdr listing the pane again, or
+    the bridge reading its status again, is not that."""
+
+    def setUp(self):
+        self.r = Running(self, [agent("claude", "done", "w1:p1"), shell("w1:p2")])
+
+    def settle(self):
+        wait_until(lambda: False, 10 * RETRY)
+
+    def test_stays_dismissed_after_herdr_core_comes_back(self):
+        self.r.core.end_mirror("t1")
+        assert wait_until(lambda: "w1:p1" in self.r.bridge.dismissed)
+        self.r.lose_core()
+        self.r.core_back()
+        self.settle()
+        self.assertIn("w1:p1", self.r.bridge.dismissed)
+        self.assertEqual(self.r.bridge.mirrors, {"w1:p2": "t2"})
+
+    def test_that_ended_while_it_was_away_stays_dismissed_when_its_status_is_read_again(self):
+        self.r.lose_core()
+        self.r.end_in_gap("t1")
+        self.r.core_back()
+        self.r.herdr.send(StatusChanged("w1:p1", "done"))  # what track_pane reads afterwards
+        self.settle()
+        self.assertIn("w1:p1", self.r.bridge.dismissed)
+        self.assertEqual(len(self.r.core.created), 2)
+
+    def test_returns_when_it_works_and_is_done_again(self):
+        self.r.core.end_mirror("t1")
+        self.r.herdr.send(StatusChanged("w1:p1", "working", "claude"),
+                          StatusChanged("w1:p1", "done", "claude"))
+        self.assertTrue(wait_until(lambda: "w1:p1" in self.r.bridge.mirrors))
+
+
+class HerdrCoreGoingAgainBeforeEveryMirrorIsTakenUp(unittest.TestCase):
+    def test_a_mirror_that_ends_then_is_still_dismissed(self):
+        r = Running(self)
+        r.lose_core()
+        r.herdr.hold_relist = True  # herdr is slow to list the panes again
+        r.core_back()
+        r.core.lose_connection()  # and herdr-core goes again meanwhile
+        r.end_in_gap("t1")
+        r.herdr.hold_relist = False
+        r.core_back()
+        self.assertTrue(wait_until(lambda: r.bridge.mirrors == {"w1:p2": "t2"}))
+        self.assertTrue(wait_until(lambda: "w1:p1" in r.bridge.dismissed))
+        self.assertEqual(len(r.core.created), 2)
+
+
+class ADismissedPaneResizedWhileHerdrCoreIsAway(unittest.TestCase):
+    def test_returns_at_its_new_size(self):
+        r = Running(self)
+        r.core.end_mirror("t2")
+        assert wait_until(lambda: "w1:p2" in r.bridge.dismissed)
+        r.lose_core()
+        r.herdr.panes["w1:p2"] = replace(shell("w1:p2"), inner_size=Size(40, 12))
+        r.core_back()
+        wait_until(lambda: False, 5 * RETRY)
+        r.herdr.send(StatusChanged("w1:p2", "working", "codex"))  # an agent starts there
+        self.assertTrue(wait_until(lambda: "w1:p2" in r.bridge.mirrors))
+        self.assertEqual(r.core.created[-1].size, Size(40, 12))
 
 
 class WhileHerdrCoreStaysAway(unittest.TestCase):

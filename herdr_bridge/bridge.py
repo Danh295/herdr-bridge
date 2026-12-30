@@ -133,6 +133,10 @@ class Bridge:
         self._next_retry = 0.0
         self._last_wait_log = 0.0
         self._lost = {}
+        # mirrors held when herdr-core went, still live when it came back, until adopted or the
+        # listing completes: if herdr-core goes again before, they count as held (pane_id ->
+        # TrackedPane)
+        self._awaiting = {}
 
     @property
     def mirrors(self) -> dict:
@@ -205,6 +209,7 @@ class Bridge:
             self._pane_present(event.pane)
         elif isinstance(event, PaneClosed):
             self.places.pop(event.pane_id, None)
+            self._awaiting.pop(event.pane_id, None)
             self._pane_closed(event.pane_id)
         elif isinstance(event, LayoutChanged):
             self.places.update(event.places)
@@ -345,6 +350,7 @@ class Bridge:
         if pane.pane_id in self.dismissed:
             dismissed = self.dismissed[pane.pane_id]
             dismissed.terminal_id = pane.terminal_id or dismissed.terminal_id
+            dismissed.size = pane.inner_size  # (resizes are not followed while herdr-core is away)
             if not self._maybe_revive(pane.pane_id, pane.status, pane.agent, pane):
                 log.info("pane %s not mirrored: its mirror was dismissed (waits for %s)",
                          pane.pane_id, dismissed.revival_wait())
@@ -491,6 +497,7 @@ class Bridge:
                 log.exception("could not list leftover mirrors; starting without adoption")
                 return
         live = set()
+        self._awaiting = {}
         for info in found:
             if info.live:
                 live.add(info.address)
@@ -499,7 +506,9 @@ class Bridge:
                 log.info("removing finished leftover mirror %s", info.address)
                 self._remove_leftover(info)
         for tracked in lost.values():
-            if tracked.address not in live:
+            if tracked.address in live:
+                self._awaiting[tracked.pane_id] = tracked
+            else:
                 log.info("mirror %s of pane %s ended while herdr-core was away; dismissed until %s",
                          tracked.address, tracked.pane_id, tracked.revival_wait())
                 self.dismissed[tracked.pane_id] = tracked
@@ -513,6 +522,7 @@ class Bridge:
 
     def _adopt(self, pane) -> bool:
         """Take over a leftover live mirror of this pane instead of creating a new one."""
+        self._awaiting.pop(pane.pane_id, None)
         infos = self._leftovers.pop(pane.pane_id, None)
         if not infos:
             return False
@@ -551,6 +561,7 @@ class Bridge:
         """Leftovers whose pane never showed up are orphans. A pane that exists
         outside this bridge's scope (a --workspace filter) is another run's business: untouched."""
         leftovers, self._leftovers = self._leftovers, {}
+        self._awaiting = {}
         self._spaces_ready = True
         self._sync_spaces()  # reconcile: bridge Spaces matching no tracked mirror are removed
         for pane_id, infos in leftovers.items():
@@ -608,8 +619,9 @@ class Bridge:
         now = time.monotonic()
         self._core_lost_at = self._last_wait_log = now
         self._next_retry = now + self.core_retry
-        self._lost, self.tracked = self.tracked, {}
-        self._leftovers = {}
+        self._lost, self.tracked = {**self._awaiting, **self.tracked}, {}
+        self._awaiting, self._leftovers = {}, {}
+        self.spaces.forget_addresses()
         self._spaces_ready = False  # no block is pruned until herdr has listed every pane again
         log.warning("lost the connection to herdr-core; keeping its %d mirrors and trying again "
                     "every %gs", len(self._lost), self.core_retry)
@@ -749,9 +761,13 @@ class Bridge:
         known = dismissed.app if not dismissed.agent_gone else None  # the agent still running
         agent = running_agent(agent, herdr_status)
         starts = agent is not None and agent != known
-        stuck = inbox_state(herdr_status) in ("blocked", "done") and (agent or known)
+        # "becomes": the same status again (herdr listing the pane again after herdr-core came
+        # back, a status read when tracking resumes) is not its agent becoming blocked or done
+        state = inbox_state(herdr_status)
+        stuck = state in ("blocked", "done") and (agent or known) and state != dismissed.state
         if not (starts or stuck):
             dismissed.note_agent(agent, herdr_status)
+            dismissed.state = state
             return False
         agent = agent or known
         del self.dismissed[pane_id]
