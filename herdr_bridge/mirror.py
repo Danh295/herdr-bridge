@@ -118,7 +118,8 @@ class SizePolicy:
     viewer still connected (the desktop app, the phone, or the bridge's anchor). The bridge adds
     the TUI pane's size and which laptop screen is in front ("tui" or "app"). Rules:
       - Nothing from the bridge yet (an older bridge, or no focus detection): follow the outer
-        size, as before.
+        size, as before. With a TUI size but no focus known, the TUI size while no viewer
+        holds the terminal (none ever did, or the last one left).
       - App in front: follow the outer size (the desktop app's), except hc's headless size.
       - TUI in front: keep the TUI pane's size, unless the outer size changes to one that is
         neither the TUI's nor the desktop app's last known size: that is taken to be the phone,
@@ -135,6 +136,7 @@ class SizePolicy:
         self.grace = grace
         self.grace_until = None  # set when the bridge first speaks
         self.outer = outer
+        self.viewed = False    # a viewer has sized it (else `outer` is only its creation size)
         self.tui = None
         self.focus = None      # None | "tui" | "app"
         self.app_sizes = []    # outer sizes seen from the desktop app, most recent last
@@ -162,6 +164,7 @@ class SizePolicy:
         if outer == self.outer:
             return
         self.outer = outer
+        self.viewed = True
         if self.focus == "app":
             self._app_size(outer)
             self._set_phone(False)
@@ -245,7 +248,10 @@ class SizePolicy:
         if self.tui is None:
             return self.outer
         if self.focus != "tui":  # the app, or not known
-            return self.tui if self.outer == HEADLESS else self.outer
+            # No viewer left, or (focus not known) none ever sized it: then its outer size is
+            # only hc's fallback or its creation size, and nothing else holds the TUI size.
+            unviewed = self.outer == HEADLESS or (self.focus is None and not self.viewed)
+            return self.tui if unviewed else self.outer
         return self.outer if self.phone else self.tui
 
 

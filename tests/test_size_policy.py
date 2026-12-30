@@ -30,9 +30,18 @@ class SizePolicyTest(unittest.TestCase):
         p.on_outer(PHONE)
         self.assertEqual(p.target(), PHONE)
 
-    def test_without_a_focus_it_still_follows_the_outer_size(self):
+    def test_without_a_focus_it_still_follows_a_viewers_size(self):
         # e.g. no focus detection on this machine: the anchors keep today's behaviour
-        self.assertEqual(policy(APP, focus=None).target(), APP)
+        p = policy(TUI, focus=None)
+        p.on_outer(APP)
+        self.assertEqual(p.target(), APP)
+
+    def test_without_a_focus_a_mirror_never_viewed_follows_the_tui_size(self):
+        # its outer size is only the size it was created at: a split or zoom must still reach
+        # the pane while focus detection doesn't answer
+        p = policy(TUI, focus=None)
+        p.on_view((118, 18))
+        self.assertEqual(p.target(), (118, 18))
 
     def test_without_a_focus_and_without_viewers_it_has_the_tui_size(self):
         # e.g. focus detection never answers: nothing else would hold the TUI size
