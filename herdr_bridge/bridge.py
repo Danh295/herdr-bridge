@@ -327,10 +327,12 @@ class Bridge:
                 return
         tracked = self.tracked.get(pane.pane_id)
         if tracked is not None:
-            # A shell pane keeps whatever mirror it has (its agent's, after the agent exits).
-            if pane.agent is None or tracked.app in (None, pane.agent):
-                if pane.agent is not None and tracked.app is None:
-                    self._gain_agent(tracked, pane.agent)
+            # A shell pane keeps whatever mirror it has (its agent's, after the agent exits). A
+            # late agent-detected for an agent already gone (status unknown) is a shell pane too.
+            running = running_agent(pane.agent, pane.status)
+            if running is None or tracked.app in (None, running):
+                if running is not None and tracked.app is None:
+                    self._gain_agent(tracked, running)
                 tracked.note_agent(pane.agent, pane.status)
                 tracked.terminal_id = pane.terminal_id or tracked.terminal_id
                 self._resize_anchor(pane.pane_id, pane.inner_size)

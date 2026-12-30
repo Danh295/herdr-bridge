@@ -96,6 +96,31 @@ class LaterAgentStartsWithoutAnAgentDetectedEvent(unittest.TestCase):
         self.assertEqual(s.core.statuses["t1"], [("working", "claude")])
 
 
+class ALateAgentDetectedForAnAgentAlreadyGone(unittest.TestCase):
+    """herdr's agent-detected can be read against a snapshot taken after the agent left: it
+    names the agent with status unknown (docs/FINDINGS.md, ticket 05)."""
+
+    def test_gives_a_live_shell_mirror_no_status(self):
+        s = Setup()
+        s.handle(StatusChanged("w1:p1", "unknown", "claude"), PanePresent(agent("claude", "unknown")))
+        self.assertEqual(s.core.statuses, {})
+        self.assertIsNone(s.bridge.tracked["w1:p1"].app)
+        self.assertEqual((s.bridge.mirrors, len(s.core.created)), ({"w1:p1": "t1"}, 1))
+
+    def test_does_not_replace_an_idle_mirror_kept_for_another_agent(self):
+        s = Setup(agent("claude", "working"))
+        s.handle(StatusChanged("w1:p1", "unknown", "claude"), PanePresent(agent("codex", "unknown")))
+        self.assertEqual((s.bridge.mirrors, len(s.core.created)), ({"w1:p1": "t1"}, 1))
+        self.assertEqual(s.core.statuses["t1"][-1], ("idle", "claude"))
+
+    def test_the_agents_next_real_status_still_gains_it(self):
+        s = Setup()
+        s.handle(PanePresent(agent("claude", "unknown")), StatusChanged("w1:p1", "working", "claude"))
+        self.assertEqual(s.core.statuses["t1"], [("working", "claude")])
+        self.assertEqual(s.bridge.mirrors, {"w1:p1": "t1"})
+
+
+class DismissedMirrorsAndAgentNames(unittest.TestCase):
     def test_a_dismissed_mirror_revives_for_the_agent_its_status_names(self):
         s = Setup(agent("claude", "idle"))
         s.core.end_mirror("t1")  # closed from the app
