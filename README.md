@@ -34,11 +34,13 @@ Unofficial community plugin, not affiliated with the herdr project.
 - In the app, **Close terminal** on a mirror only dismisses it: the real agent keeps running, and the
   mirror comes back the next time that agent is blocked or done, or when another agent starts in
   the pane (a shell's, when an agent starts in it, or when the bridge restarts). **Stop** sends the agent's stop key (Esc or Ctrl+C), which reaches the real agent and
-  interrupts it.
+  interrupts it. (What Stop does on a shell's mirror is not checked yet.)
+- If herdr-core restarts (an update or a crash), the bridge carries on by itself: it keeps its
+  mirrors and picks them up again within a few seconds.
 
 ## Requirements
 
-- herdr 0.7.0 or newer (tested on 0.9.5), on macOS or Linux
+- herdr 0.7.5 or newer (tested on 0.9.5), on macOS or Linux
 - herdr-core (`hc`) on your `PATH` or at `~/.local/bin/hc`, paired with the Herdr app
 - `python3` 3.9 or newer (standard library only, nothing to install)
 
@@ -53,6 +55,13 @@ start (or live handoff, e.g. `herdr update --handoff`). Already-running sessions
 until then.
 
 For local development, link a checkout instead: `herdr plugin link /path/to/herdr-bridge`.
+
+## Upgrading to 0.3.0
+
+0.3.0 mirrors shell panes too: every pane now shows in its workspace's Space, not only agents. A
+shell's mirror stays out of the Inbox until an agent starts in it. Mirrors now attach with `herdr
+terminal attach`, so the first start of 0.3.0 replaces every mirror once: phone or desktop views
+open on a mirror close then, and reopen from the Space.
 
 ## Update and uninstall
 
@@ -84,8 +93,13 @@ of it is tested against fakes:
 ```sh
 python3 -m unittest discover -s tests -t .                            # unit tests
 HERDR_BRIDGE_LIVE_TESTS=1 python3 -m unittest discover -s tests -t .  # plus live tests
-python3 -m tests.live.e2e_v1 run                                     # end-to-end + phone checklist
+python3 -m tests.live.e2e_panes run                                  # end-to-end, shell panes
+python3 -m tests.live.e2e_panes server-restart                       # herdr server stop + start
 ```
+
+`e2e_panes` starts its own throwaway herdr session and herdr-core, so it never touches your real
+ones. (The older `e2e_v1` checks the v1 agent features against your running bridges and restarts
+one of them.)
 
 Live tests create and remove their own `test-*` workspaces and terminals in your running herdr
 sessions, and never touch anything else. To run a bridge by hand on one workspace only:

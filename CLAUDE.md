@@ -4,11 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 A bridge that makes agents running in the herdr TUI visible and drivable from the official Herdr
-mobile/desktop apps, which only talk to herdr-core (`hc`). Status: v1 complete (tickets 01–11),
-installed as a linked herdr plugin with a bridge running in each session. Read `GLOSSARY.md`
-(vocabulary), `docs/adr/` (decisions), `docs/FINDINGS.md` (spike results, design decisions, per-ticket
-findings) before working. Local, untracked notes (not in the public repo): the current status is in
-`.scratch/herdr-bridge-v1/handoff.md` and the original brief in `.scratch/original-brief.md`.
+mobile/desktop apps, which only talk to herdr-core (`hc`). Status: v0.2.0 released and installed
+from GitHub (`herdr plugin install`), a bridge running in each session; v0.3.0 (shell panes,
+survives a herdr-core restart) is on branch `feat/terminal-panes`, waiting for the user's phone
+check. Read `GLOSSARY.md` (vocabulary), `docs/adr/` (decisions), `docs/FINDINGS.md` (spike results,
+design decisions, per-ticket findings) before working. Local, untracked notes (not in the public
+repo): the current work's brief and tickets in `.scratch/terminal-panes/` (ticket 07 holds the
+release checklist), the original brief in `.scratch/original-brief.md`.
 
 ## Architecture (decided, see ADRs)
 - One **bridge** per herdr session, started detached by a herdr plugin `[[startup]]` hook, bound to
@@ -46,11 +48,20 @@ findings) before working. Local, untracked notes (not in the public repo): the c
 - Live tests (throwaway `test-*` workspaces only): `HERDR_BRIDGE_LIVE_TESTS=1 python3 -m unittest
   discover -s tests -t .`. Known flaky: `test_inner_size_in_a_split_tab_matches_what_the_agent_sees`
   (herdr doesn't always resize an unviewed workspace's pty).
-- End-to-end + phone checklist: `python3 -m tests.live.e2e_v1 run | phone | cleanup`.
+- End-to-end (shell panes): `python3 -m tests.live.e2e_panes run | server-restart | cleanup`. It
+  starts a throwaway herdr session `test-ep-*` with its own herdr-core; a `python3` shim on that
+  server's PATH points the installed plugin's startup hook at this checkout.
+- v1 end-to-end + phone checklist: `python3 -m tests.live.e2e_v1 run | phone | cleanup` (SIGKILLs
+  and relaunches one real bridge: ask first).
 - Never run the bridge by hand without `--workspace <test workspace>` unless the user says so: the
   plugin's bridges already cover every pane, and a second unscoped one would resize real agents.
 - Ask before linking/unlinking the plugin or restarting herdr servers (`herdr server stop` ends all
-  panes). Kill a stray bridge by PID (its process shows as `Python`).
+  panes). Kill a stray bridge by PID (its process shows as `Python`). A test that needs a server
+  restart starts its own session: `herdr --session test-<id> server`.
+- Live tests can use a throwaway herdr-core: set `HC_SESSION=test-<id>` (stop it with
+  `HC_SESSION=test-<id> hc server stop`).
+- `lsappinfo front` can return nothing (2026-12-30, from every shell tried, herdr panes too, while
+  the user was active); bridges then have no laptop focus. Say which focus a size test ran with.
 
 ## Hard-won facts (CONFIRMED in docs/resize-spike-results.md)
 - hc terminals without an OSC 7501 status are not in the phone's Inbox; one that a Space block points at is still listed in that Space (phone-checked 2026-12-14).

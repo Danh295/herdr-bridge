@@ -17,7 +17,7 @@ The herdr-core terminal that stands in for one TUI pane, agent pane or shell pan
 _Avoid_: proxy, clone, core pane
 
 **Status socket**:
-The per-mirror Unix socket the bridge writes to so the mirror announces a new Inbox status.
+The per-mirror Unix socket the bridge writes to so the mirror announces a new Inbox status; it also carries the TUI pane's size and the laptop focus.
 _Avoid_: control channel, mirror socket
 
 **Viewer**:
@@ -49,7 +49,7 @@ The split ratios of a bridge Space in the desktop app, given to the TUI's splits
 _Avoid_: app layout (the app's structure is not copied)
 
 **Bridge**:
-The long-running process that keeps mirrors in step with TUI panes across herdr sessions.
+The long-running process that keeps mirrors in step with TUI panes; one per herdr session, started by the plugin (ADR 0002).
 _Avoid_: daemon, relay, sync
 
 **Inbox status**:

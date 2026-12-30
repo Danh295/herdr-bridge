@@ -4,6 +4,7 @@ herdr-core (ticket 08). The bridge and this test talk to a throwaway hc session
 herdr-core is simulated by ending the test bridge's own `hc connect` children, or by restarting
 that throwaway herdr-core for real."""
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -40,6 +41,9 @@ class BridgeSurvivesHerdrCoreLive(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"HC_SESSION": self.hc_session})
         env.start()
         self.addCleanup(env.stop)
+        # herdr-core keeps a state dir per session after it stops
+        self.addCleanup(shutil.rmtree, Path.home() / ".local/state/herdr-core" / self.hc_session,
+                        ignore_errors=True)
         self.addCleanup(lambda: subprocess.run([self.hc, "server", "stop"], capture_output=True))
         self.state = tempfile.mkdtemp(prefix="hb")
         self.log = os.path.join(self.state, "bridge.log")
