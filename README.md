@@ -98,7 +98,8 @@ python3 -m tests.live.e2e_panes server-restart                       # herdr ser
 ```
 
 `e2e_panes` starts its own throwaway herdr session and herdr-core, so it never touches your real
-ones. (The older `e2e_v1` checks the v1 agent features against your running bridges and restarts
+ones. It needs the plugin installed or linked: the throwaway server's startup hook is what starts
+the bridge (pointed at your checkout). (The older `e2e_v1` checks the v1 agent features against your running bridges and restarts
 one of them.)
 
 Live tests create and remove their own `test-*` workspaces and terminals in your running herdr

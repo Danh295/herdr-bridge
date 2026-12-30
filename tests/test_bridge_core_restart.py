@@ -239,6 +239,16 @@ class ADismissedAgentMirrorWhoseAgentIsDone(unittest.TestCase):
                           StatusChanged("w1:p1", "done", "claude"))
         self.assertTrue(wait_until(lambda: "w1:p1" in self.r.bridge.mirrors))
 
+    def test_returns_when_it_works_and_is_done_again_while_herdr_core_is_away(self):
+        self.r.core.end_mirror("t1")
+        assert wait_until(lambda: "w1:p1" in self.r.bridge.dismissed)
+        self.r.lose_core()
+        self.r.herdr.send(StatusChanged("w1:p1", "working", "claude"),
+                          StatusChanged("w1:p1", "done", "claude"))
+        wait_until(lambda: False, 5 * RETRY)  # both handled while herdr-core is still away
+        self.r.core_back()  # herdr lists the pane again: done, as when it was dismissed
+        self.assertTrue(wait_until(lambda: "w1:p1" in self.r.bridge.mirrors))
+
 
 class HerdrCoreGoingAgainBeforeEveryMirrorIsTakenUp(unittest.TestCase):
     def test_a_mirror_that_ends_then_is_still_dismissed(self):

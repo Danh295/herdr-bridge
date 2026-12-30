@@ -250,6 +250,7 @@ class SizePolicy:
         if self.focus != "tui":  # the app, or not known
             # No viewer left, or (focus not known) none ever sized it: then its outer size is
             # only hc's fallback or its creation size, and nothing else holds the TUI size.
+            # (A first viewer exactly the creation size goes unseen: no size change to notice.)
             unviewed = self.outer == HEADLESS or (self.focus is None and not self.viewed)
             return self.tui if unviewed else self.outer
         return self.outer if self.phone else self.tui

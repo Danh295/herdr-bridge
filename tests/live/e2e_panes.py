@@ -101,11 +101,13 @@ class Session:
         shim.chmod(0o755)
         if own_core:
             os.environ["HC_SESSION"] = self.name  # this process's HcConnect and hc calls too
+        else:
+            os.environ.pop("HC_SESSION", None)  # the user's own herdr-core, whatever the shell set
         self.herdr = Herdr(self.socket)
         self.core = None
 
     def env(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_") and k != "HC_SESSION"}
         env["PATH"] = f"{self.dir / 'bin'}:{os.environ['PATH']}"
         if self.own_core:
             env["HC_SESSION"] = self.name
@@ -256,7 +258,10 @@ def remove_session(name):
     sock = str(SESSIONS / name / "herdr.sock")
     wait_for(lambda: not bridge_pids(sock), 10)
     for pid in bridge_pids(sock):
-        os.kill(pid, signal.SIGTERM)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass  # it stopped meanwhile
     subprocess.run([HERDR, "session", "delete", name], capture_output=True)
     subprocess.run([HC, "server", "stop"], capture_output=True, env=dict(os.environ, HC_SESSION=name))
     shutil.rmtree(CORE_STATE / name, ignore_errors=True)  # herdr-core keeps it after a stop

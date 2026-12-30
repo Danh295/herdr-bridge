@@ -649,6 +649,14 @@ class Bridge:
             self.places.pop(event.pane_id, None)
             self._lost.pop(event.pane_id, None)
             self._pane_closed(event.pane_id)  # nothing is tracked: only a dismissed pane's tracking
+        elif isinstance(event, StatusChanged) and event.pane_id in self.dismissed:
+            # Its agent working again is noted, so becoming done or blocked again by the time
+            # herdr lists the pane once herdr-core is back still counts as a change.
+            dismissed = self.dismissed[event.pane_id]
+            state = inbox_state(event.status)
+            if state not in ("blocked", "done"):
+                dismissed.note_agent(running_agent(event.agent, event.status), event.status)
+                dismissed.state = state
         now = time.monotonic()
         if now < self._next_retry:
             return
