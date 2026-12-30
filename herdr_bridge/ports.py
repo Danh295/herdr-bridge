@@ -103,6 +103,12 @@ class SocketClosed:
 
 
 @dataclass(frozen=True)
+class CoreLost:
+    """The connection to herdr-core ended (it restarted or crashed). Its mirrors may live on;
+    the bridge waits for it and takes them up again. Ticket 08."""
+
+
+@dataclass(frozen=True)
 class WorkspaceRenamed:
     """A workspace got a new label (herdr `workspace.renamed`). Ticket 11 renames its Space."""
     workspace_id: str
@@ -176,6 +182,10 @@ class HerdrPort(ABC):
 
         Ends after SocketClosed."""
 
+    def relist(self) -> None:
+        """Announce every pane again in events(): one PanePresent each, then ListingComplete, as
+        at the start. Used after herdr-core comes back. Ticket 08."""
+
     def track_pane(self, pane_id: str) -> None:
         """The bridge started tracking this pane (it has a mirror): deliver its StatusChanged
         events from now on. Default no-op; ticket 05 implements it (per-pane subscription, or
@@ -241,6 +251,15 @@ class CorePort(ABC):
     def set_mirror_ended_handler(self, handler) -> None:
         """Call `handler(MirrorEnded)` (from any thread) whenever a source=herdr-tui terminal
         finishes or is removed; `None` unregisters. Default: never reports. Ticket 06."""
+
+    # ---- herdr-core restarts (ticket 08) ----
+    def set_core_lost_handler(self, handler) -> None:
+        """Call `handler()` (from any thread) when the connection to herdr-core ends without
+        being closed; `None` unregisters. Default: never reports."""
+
+    def reconnect(self) -> None:
+        """Open the connection to herdr-core again (and the mirror-ended subscription with it).
+        Raises if herdr-core can't be reached. Default no-op."""
 
     def sweep_stale(self) -> None:
         """Remove leftovers of dead mirrors that are not terminals (e.g. control sockets nothing

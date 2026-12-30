@@ -24,6 +24,7 @@ DEFAULT_SOCKET = Path.home() / ".config" / "herdr" / "herdr.sock"
 # ticket 04's (it becomes PaneResized).
 RESYNC_SECONDS = 2.0
 RESYNC = object()  # queue marker: time to re-read the layouts
+RELIST = object()  # queue marker: announce every pane again (relist, ticket 08)
 
 SUBSCRIPTIONS = ["pane.created", "pane.closed", "pane.agent_detected", "workspace.closed",
                  "layout.updated", "workspace.renamed"]
@@ -280,6 +281,8 @@ class HerdrSocket(HerdrPort):
                     yield item
                 elif item is RESYNC:
                     yield from self._resync(translator)
+                elif item is RELIST:
+                    yield from self._relist(translator, out)
                 else:
                     yield from self._translate_with_retry(translator, item)
             yield SocketClosed()
@@ -287,6 +290,20 @@ class HerdrSocket(HerdrPort):
             ended.set()
             stream.close()
             sub.close()
+
+    def relist(self) -> None:
+        self._out.put(RELIST)
+
+    def _relist(self, translator, out) -> list:
+        """Every pane again, then ListingComplete. If herdr can't be read, tried again later: the
+        bridge holds no mirror until this listing comes."""
+        try:
+            panes = self.agent_panes()
+        except (HerdrError, OSError, ValueError, KeyError):
+            log.warning("could not list panes again; will try again in %ss", RESYNC_SECONDS)
+            threading.Timer(RESYNC_SECONDS, out.put, (RELIST,)).start()
+            return []
+        return translator.seed(panes) + [ListingComplete()]
 
     # ---- periodic layout re-read ----
     # herdr sends no event when the terminal window resizes (docs/FINDINGS.md), so every

@@ -1,6 +1,10 @@
 """In-memory fakes for the bridge's ports."""
-from herdr_bridge.ports import (AgentPane, CorePort, DocConflict, HerdrPort, MirrorEnded, MirrorInfo,
-                                MirrorSpec, PanePresent, SocketClosed)
+import queue
+import threading
+import time
+
+from herdr_bridge.ports import (AgentPane, CorePort, DocConflict, HerdrPort, ListingComplete,
+                                MirrorEnded, MirrorInfo, MirrorSpec, PanePresent, SocketClosed)
 
 
 class FakeHerdr(HerdrPort):
@@ -38,6 +42,39 @@ class FakeHerdr(HerdrPort):
         return pane_id in self.elsewhere
 
 
+class StreamingHerdr(FakeHerdr):
+    """A herdr session whose event stream stays open until `close()`. `panes` (pane_id ->
+    AgentPane) is what a listing announces: at start, and again on `relist()`."""
+
+    def __init__(self, panes=(), session="personal"):
+        super().__init__((), session=session)
+        self.panes = {p.pane_id: p for p in panes}
+        self.relists = 0
+        self._stream = queue.Queue()
+
+    def events(self):
+        yield from self._listing()
+        while True:
+            event = self._stream.get()
+            yield event
+            if isinstance(event, SocketClosed):
+                return
+
+    def _listing(self):
+        return [PanePresent(p) for p in self.panes.values()] + [ListingComplete()]
+
+    def send(self, *events):
+        for e in events:
+            self._stream.put(PanePresent(e) if isinstance(e, AgentPane) else e)
+
+    def relist(self):
+        self.relists += 1
+        self.send(*self._listing())
+
+    def close(self):
+        self.send(SocketClosed())
+
+
 class FakeCore(CorePort):
     def __init__(self):
         self.mirrors = {}  # address -> MirrorSpec (live mirrors)
@@ -55,8 +92,31 @@ class FakeCore(CorePort):
         self.docs = {}            # name -> (version: int, value) (ticket 11)
         self.doc_writes = []      # (name, value) of every successful doc_set
         self.doc_conflicts = 0    # doc_set raises DocConflict this many more times
+        self.on_core_lost = None
+        self.down = False         # the connection to herdr-core is lost: calls fail
+        self.reconnects = []      # clock time of every reconnect attempt
+
+    # ---- herdr-core restarts (ticket 08) ----
+    def set_core_lost_handler(self, handler):
+        self.on_core_lost = handler
+
+    def lose_connection(self):
+        """herdr-core went away: its event subscription ends, and so does every call."""
+        self.down = True
+        if self.on_core_lost:
+            self.on_core_lost()
+
+    def reconnect(self):
+        self.reconnects.append(time.monotonic())
+        if self.down:
+            raise BrokenPipeError("hc connect closed")
+
+    def _check(self):
+        if self.down:
+            raise BrokenPipeError("hc connect closed")
 
     def create_mirror(self, spec: MirrorSpec) -> str:
+        self._check()
         addr = f"t{self._next}"
         self._next += 1
         self.mirrors[addr] = spec
@@ -64,6 +124,7 @@ class FakeCore(CorePort):
         return addr
 
     def remove_mirror(self, address: str) -> None:
+        self._check()
         if address in self.mirrors:
             del self.mirrors[address]
         else:  # a seeded leftover (ticket 07)
@@ -74,6 +135,7 @@ class FakeCore(CorePort):
     def session_mirrors(self, session):
         """Live mirrors this fake created (for `session`), plus `self.leftovers` (MirrorInfo seeded
         by a test: finished ones, orphans, other sessions' - filter those by `leftover_sessions`)."""
+        self._check()
         live = [MirrorInfo(a, s.name, s.pane_id, True, s.labels.get("mirror_version", ""),
                            self.announced_app(a))
                 for a, s in self.mirrors.items()
@@ -124,9 +186,11 @@ class FakeCore(CorePort):
 
     # ---- documents (ticket 11) ----
     def doc_get(self, name):
+        self._check()
         return self.docs.get(name, (0, None))
 
     def doc_set(self, name, value, version):
+        self._check()
         current = self.docs.get(name, (0, None))[0]
         if self.doc_conflicts > 0:  # someone else wrote in between: bump the version
             self.doc_conflicts -= 1
@@ -162,6 +226,22 @@ class AnchorFakeCore(FakeCore):
         """The anchor's process ended on its own."""
         self.anchors.pop(address, None)
         self.on_anchor_died(address)
+
+
+def wait_until(predicate, timeout=2.0):
+    end = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.005)
+    return True
+
+
+def start(bridge):
+    """Run `bridge` on a thread; returns the thread (join it after stopping the bridge)."""
+    thread = threading.Thread(target=bridge.run, daemon=True)
+    thread.start()
+    return thread
 
 
 def play(bridge):

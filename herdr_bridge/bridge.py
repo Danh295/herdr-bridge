@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .naming import unique_mirror_name
-from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CorePort,
-                    AppPresence, FocusChanged, HerdrPort, TuiPresence,
+from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CoreLost,
+                    CorePort, AppPresence, FocusChanged, HerdrPort, TuiPresence,
                     ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
                     LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
 from .arrange import app_boxes, plan
@@ -30,6 +30,11 @@ ANCHOR_MAX_QUICK_DEATHS = 5
 # Seconds after the bridge notices the desktop app launching in which its windows attaching to
 # mirrors are not taken for the phone (the mirror also forgives the few seconds before).
 APP_LAUNCH_GRACE = 8.0
+
+# While herdr-core is away (ticket 08) the bridge tries to reach it again every CORE_RETRY_SECONDS,
+# and says it is still waiting every CORE_WAIT_LOG_SECONDS (each failed try is logged at debug).
+CORE_RETRY_SECONDS = 2.0
+CORE_WAIT_LOG_SECONDS = 60.0
 
 def running_agent(agent, herdr_status):
     """The agent a pane event says runs in the pane: none while its status is unknown, whatever
@@ -92,7 +97,7 @@ class TrackedPane:
 
 class Bridge:
     def __init__(self, herdr: HerdrPort, core: CorePort, clock=time.monotonic,
-                 on_stopping=lambda: None, focus_watcher=None):
+                 on_stopping=lambda: None, focus_watcher=None, core_retry=CORE_RETRY_SECONDS):
         self.herdr = herdr
         self.core = core
         # Which laptop screen is in front ("tui"/"app"; None: unknown, mirrors keep following
@@ -119,6 +124,15 @@ class Bridge:
         self.workspace_labels = {}  # workspace key -> current label
         self.places = {}  # pane_id -> Place in its herdr tab, which arranges its Space
         self._spaces_ready = False
+        # herdr-core restarts (ticket 08): while it is away, when it went (time.monotonic), when
+        # to try again, and the mirrors held when it went (pane_id -> TrackedPane), to tell
+        # which of them ended meanwhile
+        self.core_retry = core_retry
+        self.core_wait_log = CORE_WAIT_LOG_SECONDS
+        self._core_lost_at = None
+        self._next_retry = 0.0
+        self._last_wait_log = 0.0
+        self._lost = {}
 
     @property
     def mirrors(self) -> dict:
@@ -131,6 +145,7 @@ class Bridge:
         inbox = self._inbox
         self.core.set_anchor_died_handler(lambda address: inbox.put(AnchorDied(address)))
         self.core.set_mirror_ended_handler(inbox.put)  # MirrorEnded events
+        self.core.set_core_lost_handler(lambda: inbox.put(CoreLost()))
 
         def pump():
             try:
@@ -158,11 +173,17 @@ class Bridge:
                                      lambda open_: inbox.put(TuiPresence(open_)))
         try:
             while True:
-                event = inbox.get()
+                try:
+                    event = inbox.get(timeout=self._retry_in())
+                except queue.Empty:
+                    event = None
                 if isinstance(event, SocketClosed):
                     log.info("herdr socket closed or stop requested; stopping")
                     break
-                self.handle(event)
+                if self._core_lost_at is None:
+                    self.handle(event)
+                else:
+                    self._while_core_lost(event)
         finally:
             if self.focus_watcher is not None:
                 self.focus_watcher.stop()
@@ -173,6 +194,7 @@ class Bridge:
             self._clean_stop()
             self.core.set_anchor_died_handler(None)
             self.core.set_mirror_ended_handler(None)
+            self.core.set_core_lost_handler(None)
 
     def stop(self):
         """Make run() return (callable from any thread)."""
@@ -207,6 +229,8 @@ class Bridge:
         elif isinstance(event, WorkspaceRenamed):
             self.workspace_labels[event.workspace_id] = event.label
             self._sync_spaces()
+        elif isinstance(event, CoreLost):
+            self._core_lost()
 
     def _status_changed(self, pane_id, herdr_status, agent=None):
         """`agent` is how a later agent starting in the pane is noticed: herdr's agent-detected
@@ -453,21 +477,33 @@ class Bridge:
 
     # ---- adoption and clean stop (ticket 07) ----
 
-    def _load_leftovers(self):
-        """Read this session's mirrors left by an earlier bridge. Finished ones go at once; live
-        ones wait for their pane to be announced (adopted) or for ListingComplete (removed)."""
+    def _load_leftovers(self, found=None):
+        """Read this session's mirrors left by an earlier bridge (or held before herdr-core went
+        away: `found`, already read). Finished ones go at once; live ones wait for their pane to
+        be announced (adopted) or for ListingComplete (removed). A mirror held when herdr-core
+        went that is no longer live ended without the bridge asking: it is dismissed."""
         self._leftovers = {}
-        try:
-            found = self.core.session_mirrors(self.herdr.session)
-        except Exception:
-            log.exception("could not list leftover mirrors; starting without adoption")
-            return
+        lost, self._lost = self._lost, {}
+        if found is None:
+            try:
+                found = self.core.session_mirrors(self.herdr.session)
+            except Exception:
+                log.exception("could not list leftover mirrors; starting without adoption")
+                return
+        live = set()
         for info in found:
             if info.live:
+                live.add(info.address)
                 self._leftovers.setdefault(info.pane_id, []).append(info)
             else:
                 log.info("removing finished leftover mirror %s", info.address)
                 self._remove_leftover(info)
+        for tracked in lost.values():
+            if tracked.address not in live:
+                log.info("mirror %s of pane %s ended while herdr-core was away; dismissed until %s",
+                         tracked.address, tracked.pane_id, tracked.revival_wait())
+                self.dismissed[tracked.pane_id] = tracked
+                self.herdr.track_pane(tracked.pane_id)
 
     def _remove_leftover(self, info):
         try:
@@ -553,8 +589,72 @@ class Bridge:
                 self.herdr.untrack_pane(pane_id)
             except Exception:
                 log.exception("clean stop: could not untrack pane %s", pane_id)
-        self._sync_spaces(prune=True)  # nothing tracked any more: the bridge's Spaces go
+        if self._core_lost_at is None:  # (else the next start's listing tidies them)
+            self._sync_spaces(prune=True)  # nothing tracked any more: the bridge's Spaces go
         log.info("clean stop done")
+
+    # ---- herdr-core restarts (ticket 08) ----
+
+    def _retry_in(self):
+        """Seconds until the next try to reach herdr-core; None (wait for events) while it's there."""
+        if self._core_lost_at is None:
+            return None
+        return max(0.0, self._next_retry - time.monotonic())
+
+    def _core_lost(self):
+        """herdr-core went away. Its mirrors live on, so nothing is removed: the bridge lets go of
+        them (anchors, status tracking) and, once herdr-core is back, takes them up again as a
+        starting bridge does. Dismissed panes stay dismissed."""
+        now = time.monotonic()
+        self._core_lost_at = self._last_wait_log = now
+        self._next_retry = now + self.core_retry
+        self._lost, self.tracked = self.tracked, {}
+        self._leftovers = {}
+        self._spaces_ready = False  # no block is pruned until herdr has listed every pane again
+        log.warning("lost the connection to herdr-core; keeping its %d mirrors and trying again "
+                    "every %gs", len(self._lost), self.core_retry)
+        for tracked in self._lost.values():
+            for what, call in (("stop anchor of", self.core.stop_anchor),
+                               ("untrack pane of", lambda _: self.herdr.untrack_pane(tracked.pane_id))):
+                try:
+                    call(tracked.address)
+                except Exception:
+                    log.exception("could not %s %s", what, tracked.address)
+
+    def _while_core_lost(self, event):
+        """While herdr-core is away only what needs no herdr-core call is kept up (laptop focus,
+        app and TUI presence, labels, closed panes); the rest waits for the listing herdr gives
+        again once it's back. Tries to reach it when due."""
+        if isinstance(event, FocusChanged):
+            self.focus = event.focus
+        elif isinstance(event, AppPresence):
+            self.app_open = event.open
+        elif isinstance(event, TuiPresence):
+            self.tui_open = event.open
+        elif isinstance(event, WorkspaceRenamed):
+            self.workspace_labels[event.workspace_id] = event.label
+        elif isinstance(event, PaneClosed):
+            self.places.pop(event.pane_id, None)
+            self._lost.pop(event.pane_id, None)
+            self._pane_closed(event.pane_id)  # nothing is tracked: only a dismissed pane's tracking
+        now = time.monotonic()
+        if now < self._next_retry:
+            return
+        self._next_retry = now + self.core_retry
+        try:
+            self.core.reconnect()
+            found = self.core.session_mirrors(self.herdr.session)
+        except Exception as e:
+            log.debug("herdr-core still unreachable: %s", e)
+            if now - self._last_wait_log >= self.core_wait_log:
+                self._last_wait_log = now
+                log.info("still waiting for herdr-core (%.0fs)", now - self._core_lost_at)
+            return
+        log.info("herdr-core is back after %.1fs; taking up its mirrors again",
+                 now - self._core_lost_at)
+        self._core_lost_at = None
+        self._load_leftovers(found)
+        self.herdr.relist()
 
     # ---- anchors (ticket 04) ----
 

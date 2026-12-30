@@ -92,8 +92,7 @@ class HcConnect(CorePort):
         self.herdr_socket = herdr_socket
         self.hc = hc or find_tool("hc", "~/.local/bin/hc")
         self.herdr = herdr or find_tool("herdr", "/opt/homebrew/bin/herdr")
-        self._proc = subprocess.Popen([self.hc, "connect"], stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE)
+        self._proc = self._open()
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
         self._anchors = {}  # address -> Anchor (ticket 04)
@@ -101,7 +100,26 @@ class HcConnect(CorePort):
         self._anchor_died = None
         self._ended_sub = None  # dedicated `hc connect` process carrying events.subscribe (ticket 06)
         self._ended_lock = threading.Lock()
+        self._ended_handler = None  # kept to subscribe again after a reconnect (ticket 08)
+        self._core_lost = None
         self.call("hello", {})
+
+    def _open(self):
+        return subprocess.Popen([self.hc, "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    @staticmethod
+    def _end(proc):
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
 
     def call(self, method: str, params: dict):
         with self._lock:
@@ -243,6 +261,7 @@ class HcConnect(CorePort):
         The subscription gets its own `hc connect` so its notification stream never sits between
         a request and its reply on the main connection. `None` unregisters."""
         with self._ended_lock:
+            self._ended_handler = handler
             sub, self._ended_sub = self._ended_sub, None
             if sub is not None:
                 sub[1].set()
@@ -254,8 +273,7 @@ class HcConnect(CorePort):
                 sub[0].wait(timeout=5)
             if handler is None:
                 return
-            proc = subprocess.Popen([self.hc, "connect"], stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE)
+            proc = self._open()
             stopped = threading.Event()
             self._ended_sub = (proc, stopped)
         for i, (method, params) in enumerate((("hello", {}), ("events.subscribe",
@@ -272,11 +290,33 @@ class HcConnect(CorePort):
                         handler(ended)
                     except Exception:
                         log.exception("mirror-ended handler failed for %s", ended.address)
-            if not stopped.is_set():
-                log.error("mirror event subscription ended; dismissals will not be noticed")
             proc.stdout.close()
+            if not stopped.is_set():  # hc connect ended unasked: herdr-core went away
+                log.error("mirror event subscription ended; herdr-core connection lost")
+                lost = self._core_lost
+                if lost is not None:
+                    lost()
 
         threading.Thread(target=read, daemon=True, name="mirror-ended").start()
+
+    # ---- herdr-core restarts (ticket 08) ----
+
+    def set_core_lost_handler(self, handler) -> None:
+        """`handler()` runs when the mirror-ended subscription's `hc connect` ends unasked (both
+        connections end together when herdr-core goes)."""
+        self._core_lost = handler
+
+    def reconnect(self) -> None:
+        """A fresh `hc connect` for calls, then the mirror-ended subscription again. hc starts
+        herdr-core if it isn't running. Raises (CoreError, OSError) if it can't be reached."""
+        with self._lock:
+            old, self._proc = self._proc, self._open()
+        self._end(old)
+        self.call("hello", {})
+        with self._ended_lock:
+            handler = self._ended_handler
+        if handler is not None:
+            self.set_mirror_ended_handler(handler)
 
     # ---- anchors (ticket 04) ----
 
@@ -318,10 +358,4 @@ class HcConnect(CorePort):
         self.set_mirror_ended_handler(None)
         for address in list(self._anchors):
             self.stop_anchor(address)
-        try:
-            self._proc.stdin.close()
-        except OSError:
-            pass
-        self._proc.terminate()
-        self._proc.wait(timeout=5)
-        self._proc.stdout.close()
+        self._end(self._proc)
