@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from .ports import (AgentPane, HerdrEvent, HerdrPort, LayoutChanged, ListingComplete, PaneClosed,
-                    PanePresent, PaneResized, Place, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
+                    PanePresent, PaneResized, Place, Size, SocketClosed, StatusChanged, Tab,
+                    TabsChanged, WorkspaceRenamed)
 
 log = logging.getLogger("herdr_bridge")
 
@@ -27,7 +28,9 @@ RESYNC = object()  # queue marker: time to re-read the layouts
 RELIST = object()  # queue marker: announce every pane again (relist, ticket 08)
 
 SUBSCRIPTIONS = ["pane.created", "pane.closed", "pane.agent_detected", "workspace.closed",
-                 "layout.updated", "workspace.renamed"]
+                 "layout.updated", "workspace.renamed", "tab.created", "tab.closed", "tab.renamed",
+                 "tab.moved"]
+TAB_EVENTS = ("tab_created", "tab_closed", "tab_renamed", "tab_moved")
 
 
 def socket_path_from_env() -> str:
@@ -74,6 +77,14 @@ def pane_places(layouts) -> dict:
             for layout in layouts for p in layout.get("panes", [])}
 
 
+def tabs_from_snapshot(snapshot, workspace_id: Optional[str] = None) -> tuple:
+    """The snapshot's tabs (of `workspace_id`, if given) in herdr's order."""
+    tabs = [Tab(t["tab_id"], t.get("workspace_id", ""), t.get("label") or "", t.get("number", 0))
+            for t in snapshot.get("tabs", [])
+            if not workspace_id or t.get("workspace_id") == workspace_id]
+    return tuple(sorted(tabs, key=lambda t: (t.workspace_id, t.number)))
+
+
 def panes_from_snapshot(snapshot, workspace_id: Optional[str] = None) -> list:
     labels = {w["workspace_id"]: w.get("label") or w["workspace_id"]
               for w in snapshot.get("workspaces", [])}
@@ -105,10 +116,12 @@ class EventTranslator:
     Payloads are `{"event": "pane_created", "data": {...}}` (names use underscores; see
     docs/FINDINGS.md). pane_created carries a pane without its agent or workspace label, so
     the pane is re-read from a snapshot. It remembers each pane's workspace because closing a
-    workspace emits no pane.closed events."""
+    workspace emits no pane.closed events. Tab events re-read the tabs (`list_tabs`)."""
 
-    def __init__(self, list_panes: Callable[[], list]):
+    def __init__(self, list_panes: Callable[[], list], list_tabs: Callable[[], tuple] = tuple):
         self.list_panes = list_panes
+        self.list_tabs = list_tabs
+        self.tabs = None  # the tabs last announced
         self.pane_workspace = {}  # pane_id -> workspace_id, every pane announced and still open
         self.pane_size = {}       # pane_id -> last inner size announced (ticket 04)
         self.pane_place = {}      # pane_id -> last place announced
@@ -122,9 +135,19 @@ class EventTranslator:
                 self.pane_place[p.pane_id] = p.place
         return [PanePresent(p) for p in panes]
 
+    def seed_tabs(self, tabs) -> list:
+        """TabsChanged if `tabs` (in herdr's order) aren't the ones last announced."""
+        tabs = tuple(tabs)
+        if tabs == self.tabs:
+            return []
+        self.tabs = tabs
+        return [TabsChanged(tabs)]
+
     def translate(self, msg: dict) -> list:
         data = msg.get("data") or {}
         kind = msg.get("event")
+        if kind in TAB_EVENTS:
+            return self.seed_tabs(self.list_tabs())
         if kind in ("pane_created", "pane_agent_detected"):
             pane_id = (data.get("pane") or data).get("pane_id")
             for p in self.list_panes():
@@ -154,11 +177,13 @@ class EventTranslator:
             return self.resync([data.get("layout") or {}])
         return []
 
-    def resync(self, layouts) -> list:
-        """PaneResized for every known pane whose inner size in `layouts` differs from the last
-        one announced, then one LayoutChanged with the panes whose place does. Used for `layout_updated` and for the periodic re-read that catches
-        terminal-window resizes, which herdr announces with no event (docs/FINDINGS.md)."""
-        out = []
+    def resync(self, layouts, tabs=None) -> list:
+        """TabsChanged if `tabs` (given) changed, PaneResized for every known pane whose inner
+        size in `layouts` differs from the last one announced, then one LayoutChanged with the
+        panes whose place does. Used for `layout_updated` and for the periodic re-read that
+        catches terminal-window resizes, which herdr announces with no event (docs/FINDINGS.md),
+        and tab changes whose event was missed."""
+        out = [] if tabs is None else self.seed_tabs(tabs)
         for pane_id, size in inner_sizes(layouts).items():
             if pane_id in self.pane_size and self.pane_size[pane_id] != size:
                 self.pane_size[pane_id] = size
@@ -240,6 +265,15 @@ class HerdrSocket(HerdrPort):
     def agent_panes(self) -> list:
         return panes_from_snapshot(self.request("session.snapshot")["snapshot"], self.workspace_id)
 
+    def tabs(self) -> tuple:
+        return tabs_from_snapshot(self.request("session.snapshot")["snapshot"], self.workspace_id)
+
+    def _listing(self, translator) -> list:
+        """The tabs (first: the Spaces' first tab ids come from their order), then every pane."""
+        snapshot = self.request("session.snapshot")["snapshot"]
+        return (translator.seed_tabs(tabs_from_snapshot(snapshot, self.workspace_id))
+                + translator.seed(panes_from_snapshot(snapshot, self.workspace_id)))
+
     @staticmethod
     def _translate_with_retry(translator, line, attempts=3, delay=0.3) -> list:
         """A failed snapshot read must not lose the event for good (pane_agent_detected fires
@@ -266,8 +300,8 @@ class HerdrSocket(HerdrPort):
             if ack is None:
                 yield SocketClosed()
                 return
-            translator = EventTranslator(self.agent_panes)
-            yield from translator.seed(self.agent_panes())
+            translator = EventTranslator(self.agent_panes, self.tabs)
+            yield from self._listing(translator)
             yield ListingComplete()
             self._out = out = queue.Queue()  # fresh per call: nothing stale from an earlier stream
             threading.Thread(target=self._pump_session_stream, args=(stream, out),
@@ -298,12 +332,12 @@ class HerdrSocket(HerdrPort):
         """Every pane again, then ListingComplete. If herdr can't be read, tried again later: the
         bridge holds no mirror until this listing comes."""
         try:
-            panes = self.agent_panes()
+            listing = self._listing(translator)
         except (HerdrError, OSError, ValueError, KeyError):
             log.warning("could not list panes again; will try again in %ss", RESYNC_SECONDS)
             threading.Timer(RESYNC_SECONDS, out.put, (RELIST,)).start()
             return []
-        return translator.seed(panes) + [ListingComplete()]
+        return listing + [ListingComplete()]
 
     # ---- periodic layout re-read ----
     # herdr sends no event when the terminal window resizes (docs/FINDINGS.md), so every
@@ -315,7 +349,9 @@ class HerdrSocket(HerdrPort):
 
     def _resync(self, translator) -> list:
         try:
-            return translator.resync(self.request("session.snapshot")["snapshot"].get("layouts", []))
+            snapshot = self.request("session.snapshot")["snapshot"]
+            return translator.resync(snapshot.get("layouts", []),
+                                     tabs_from_snapshot(snapshot, self.workspace_id))
         except (HerdrError, OSError, ValueError, KeyError):
             log.warning("could not re-read layouts; will try again in %ss", RESYNC_SECONDS)
             return []

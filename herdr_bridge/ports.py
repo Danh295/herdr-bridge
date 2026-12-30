@@ -115,8 +115,24 @@ class WorkspaceRenamed:
     label: str
 
 
+@dataclass(frozen=True)
+class Tab:
+    """A herdr tab: its workspace, label and position (`number`, from 1) there."""
+    tab_id: str
+    workspace_id: str
+    label: str
+    number: int
+
+
+@dataclass(frozen=True)
+class TabsChanged:
+    """Every herdr tab now (of the bridge's workspace, if limited), in herdr's order. Sent with
+    the startup listing and whenever a tab is created, renamed, moved or closed."""
+    tabs: tuple  # of Tab
+
+
 HerdrEvent = Union[PanePresent, PaneClosed, PaneResized, LayoutChanged, StatusChanged,
-                   ListingComplete, SocketClosed, WorkspaceRenamed]
+                   ListingComplete, SocketClosed, WorkspaceRenamed, TabsChanged]
 
 
 @dataclass(frozen=True)
