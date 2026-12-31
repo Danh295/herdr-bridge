@@ -225,7 +225,8 @@ class MergeIsPure(unittest.TestCase):
         sid = space_id("default", "w1")
         existing = {"id": sid, "name": "old", "folder": "/", "color": "red",
                     "tabs": [{"id": "tbOther", "name": "user tab"}]}
-        wanted = {"id": sid, "name": "new", "folder": "/n", "tabs": [{"id": "tbMine", "name": "main"}]}
+        wanted = {"id": sid, "name": "new", "folder": "/n", "tabs": [{"id": "tbMine", "name": "main",
+                                                                  "root": {"type": "row", "id": "tbMine", "children": []}}]}
         merged = merge_spaces({"spaces": [existing]}, {sid: wanted}, {sid})["spaces"][0]
         self.assertEqual((merged["name"], merged["color"], merged["folder"]), ("new", "red", "/"))
         self.assertEqual([t["id"] for t in merged["tabs"]], ["tbMine", "tbOther"])

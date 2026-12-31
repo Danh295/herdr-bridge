@@ -15,9 +15,10 @@ from .naming import unique_mirror_name
 from .ports import (INBOX_STATES, MIRROR_VERSION, SOURCE, AgentPane, AnchorDied, CoreLost,
                     CorePort, AppPresence, FocusChanged, HerdrPort, TuiPresence,
                     ListingComplete, MirrorEnded, MirrorSpec, PaneClosed, PanePresent,
-                    LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, WorkspaceRenamed)
+                    LayoutChanged, PaneResized, Size, SocketClosed, StatusChanged, TabsChanged,
+                    WorkspaceRenamed)
 from .arrange import app_boxes, plan
-from .spaces import DOC, DesiredSpace, SpaceSync, block_id, space_id, space_name, tab_id
+from .spaces import DOC, DesiredSpace, SpaceSync, block_id, space_id, space_name
 
 log = logging.getLogger("herdr_bridge")
 
@@ -123,6 +124,7 @@ class Bridge:
         self.spaces = SpaceSync(core, herdr.session, getattr(herdr, "workspace_id", None))
         self.workspace_labels = {}  # workspace key -> current label
         self.places = {}  # pane_id -> Place in its herdr tab, which arranges its Space
+        self.tabs = {}  # workspace id -> [(herdr tab id, label)] in herdr's order: the Space's tabs
         self._spaces_ready = False
         # herdr-core restarts (ticket 08): while it is away, when it went (time.monotonic), when
         # to try again, and the mirrors held when it went (pane_id -> TrackedPane), to tell
@@ -231,11 +233,22 @@ class Bridge:
             self._app_presence(event.open)
         elif isinstance(event, TuiPresence):
             self._tui_presence(event.open)
+        elif isinstance(event, TabsChanged):
+            if self._note_tabs(event):
+                self._sync_spaces()
         elif isinstance(event, WorkspaceRenamed):
             self.workspace_labels[event.workspace_id] = event.label
             self._sync_spaces()
         elif isinstance(event, CoreLost):
             self._core_lost()
+
+    def _note_tabs(self, event) -> bool:
+        """Take herdr's tabs from `event`; True if they changed."""
+        tabs = {}
+        for tab in sorted(event.tabs, key=lambda t: t.number):
+            tabs.setdefault(tab.workspace_id, []).append((tab.tab_id, tab.label))
+        changed, self.tabs = tabs != self.tabs, tabs
+        return changed
 
     def _status_changed(self, pane_id, herdr_status, agent=None):
         """`agent` is how a later agent starting in the pane is noticed: herdr's agent-detected
@@ -314,13 +327,12 @@ class Bridge:
                 continue
             key = mine[0].workspace_id or mine[0].workspace_label
             space = spaces.get(space_id(self.herdr.session, key)) or {}
-            tab = next((t for t in space.get("tabs", []) if isinstance(t, dict)
-                        and t.get("id") == tab_id(self.herdr.session, key)), None)
-            if tab is None:
-                continue
-            by_block = app_boxes(tab.get("root"))
-            boxes = {t.pane_id: by_block[block_id(self.herdr.session, key, t.pane_id)]
-                     for t in mine if block_id(self.herdr.session, key, t.pane_id) in by_block}
+            # its app tab: the one holding most of its mirrors (also if the user moved some)
+            ids = {block_id(self.herdr.session, key, t.pane_id): t.pane_id for t in mine}
+            by_block = max((app_boxes(t.get("root")) for t in space.get("tabs", [])
+                            if isinstance(t, dict)),
+                           key=lambda boxes: len(ids.keys() & boxes.keys()), default={})
+            boxes = {ids[bid]: box for bid, box in by_block.items() if bid in ids}
             for pane_id, direction, amount in plan(layout, boxes):
                 try:
                     self.herdr.resize_pane(pane_id, direction, amount)
@@ -453,7 +465,8 @@ class Bridge:
             if ws is None:
                 label = self.workspace_labels.get(key) or t.workspace_label or key
                 ws = by_ws[key] = DesiredSpace(
-                    key, space_name(label, self.herdr.session), t.cwd or str(Path.home()))
+                    key, space_name(label, self.herdr.session), t.cwd or str(Path.home()),
+                    tabs=list(self.tabs.get(t.workspace_id, [])))
             ws.blocks.append((t.pane_id, t.address))
             if t.pane_id in self.places:
                 ws.places[t.pane_id] = self.places[t.pane_id]
@@ -643,6 +656,8 @@ class Bridge:
             self.app_open = event.open
         elif isinstance(event, TuiPresence):
             self.tui_open = event.open
+        elif isinstance(event, TabsChanged):
+            self._note_tabs(event)
         elif isinstance(event, WorkspaceRenamed):
             self.workspace_labels[event.workspace_id] = event.label
         elif isinstance(event, PaneClosed):

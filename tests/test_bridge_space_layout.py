@@ -70,8 +70,8 @@ class Layout(Case):
     def test_panes_of_different_tabs_are_never_mixed(self):
         self.show(*STACKED)
         self.handle(PanePresent(placed("w1:p9", 0, 0, 186, 50, tab="w1:t2")))
-        self.assertEqual(outline(self.root()),
-                         ("row", ("row", ("column", "t1", "t2"), "t3"), "t4"))
+        self.assertEqual(outline(self.root()), ("row", ("column", "t1", "t2"), "t3"))
+        self.assertEqual(outline(self.spaces()["Portfolio"]["tabs"][1]["root"]), ("row", "t4"))
 
     def test_a_pane_without_a_place_still_gets_a_block(self):
         self.show(*STACKED)
