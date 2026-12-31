@@ -4,7 +4,7 @@ import unittest
 from herdr_bridge.bridge import Bridge
 from herdr_bridge.ports import (AppPresence, LayoutChanged, ListingComplete, PaneClosed,
                                 PanePresent, Place, Tab, TabsChanged, TuiPresence)
-from herdr_bridge.spaces import DOC, _leaves, block_id, tab_id
+from herdr_bridge.spaces import DOC, _leaves, block_id, space_id, tab_id
 from tests.test_bridge_space_layout import placed
 from tests.test_bridge_spaces import Case, pane
 
@@ -130,6 +130,51 @@ class AppTabs(Tabs):
         self.handle(PaneClosed("w1:p1"), PaneClosed("w1:p2"), PaneClosed("w1:p3"))
         self.assertEqual(self.app_tabs(), [("logs", ("row", None))])
 
+    def test_tabs_keep_their_ids_after_every_mirror_went_and_came_back_reordered(self):
+        self.three_tabs()
+        self.add_user_block("logs")
+        before = self.ids()
+        self.handle(PaneClosed("w1:p1"), PaneClosed("w1:p2"), PaneClosed("w1:p3"))
+        self.bridge.spaces.sync([])  # as the clean stop does
+        self.handle(tabs(TESTS, LOGS, CODE), alone("w1:p3", "w1:t3"), alone("w1:p2", "w1:t2"),
+                    alone("w1:p1", "w1:t1"))
+        self.assertEqual(self.ids(), before)
+        self.assertEqual([n for n, o in self.app_tabs() if None in o], ["logs"])
+
+    def test_a_tab_herdr_stopped_listing_before_its_pane_closed_keeps_name_and_place(self):
+        self.three_tabs()
+        self.add_user_block("logs")
+        writes = len(self.core.doc_writes)
+        self.handle(tabs(CODE, TESTS))
+        self.assertEqual(len(self.core.doc_writes), writes)
+        self.handle(PaneClosed("w1:p2"))
+        self.assertEqual(self.app_tabs(), [("code", ("row", "t1")), ("tests", ("row", "t3")),
+                                           ("logs", ("row", None))])
+
+    def test_the_users_own_tab_is_left_exactly_as_it_is(self):
+        self.handle(tabs(CODE), alone("w1:p1", "w1:t1"))
+        mine = {"id": "tbU", "name": "mine", "root": {"type": "row", "id": "tbU", "children": [
+            {"type": "column", "id": "sU", "children": [dict(USER_BLOCK),
+                                                        dict(USER_BLOCK, id="uMOD2")]}]}}
+        version, value = self.core.docs[DOC]
+        value["spaces"][0]["tabs"].append(mine)
+        self.core.docs[DOC] = (version + 1, value)
+        self.handle(alone("w1:p2", "w1:t1"))
+        self.assertEqual(self.space()["tabs"][-1], mine)
+
+    def test_a_tab_kept_for_the_users_blocks_is_still_the_bridges(self):
+        self.three_tabs()
+        self.add_user_block("logs")
+        self.handle(PaneClosed("w1:p2"), tabs(CODE, TESTS))
+        self.handle(alone("w1:p4", "w1:t1"))  # a later full sync
+        version, value = self.core.docs[DOC]  # the user drags a mirror into the kept tab
+        code, _, logs = value["spaces"][0]["tabs"]
+        logs["root"]["children"].append(code["root"]["children"].pop())
+        self.core.docs[DOC] = (version + 1, value)
+        self.handle(tabs(("w1:t1", "src"), TESTS))
+        self.assertEqual(self.app_tabs(), [("src", ("row", "t1", "t4")), ("tests", ("row", "t3")),
+                                           ("logs", ("row", None))])
+
     def test_a_pane_moved_to_another_tab_keeps_its_mirror(self):
         self.handle(tabs(CODE, LOGS), alone("w1:p1", "w1:t1"),
                     PanePresent(placed("w1:p2", 0, 0, 50, 50, tab="w1:t2")),
@@ -203,8 +248,9 @@ class WhileTheAppRuns(Tabs):
         self.handle(AppPresence(False))  # still not twice once the TUI's arrangement is back
         self.assertEqual(self.app_tabs(), [("code", ("row", "t1", "t3")), ("logs", ("row", None)),
                                            ("mine", ("row", "t2"))])
-        self.handle(PaneClosed("w1:p2"))  # and gone with its pane
-        self.assertEqual(self.app_tabs(), [("code", ("row", "t1", "t3")), ("logs", ("row", None))])
+        self.handle(PaneClosed("w1:p2"))  # and gone with its pane; the user's tab stays
+        self.assertEqual(self.app_tabs(), [("code", ("row", "t1", "t3")), ("logs", ("row", None)),
+                                           ("mine", ("row",))])
 
     def test_a_mirror_dragged_to_another_bridge_tab_goes_back_to_its_herdr_tab(self):
         self.handle(tabs(CODE, LOGS), AppPresence(True), alone("w1:p1", "w1:t1"),
@@ -216,6 +262,28 @@ class WhileTheAppRuns(Tabs):
         self.core.docs[DOC] = (version + 1, value)
         self.handle(tabs(CODE, ("w1:t2", "log")))
         self.assertEqual(self.app_tabs(), [("code", ("row", "t1")), ("log", ("row", "t2", "t3"))])
+
+    def test_the_tui_takes_no_proportions_from_the_users_own_tab(self):
+        rects = [("w1:p1", 0, 0, 30, 50), ("w1:p2", 30, 0, 30, 50), ("w1:p3", 60, 0, 40, 50)]
+        self.handle(tabs(CODE), *(PanePresent(placed(*r, tab="w1:t1")) for r in rects))
+        self.herdr.tab_layouts = [{
+            "tab_id": "w1:t1", "workspace_id": "w1",
+            "panes": [{"pane_id": p, "rect": {"x": x, "y": y, "width": w, "height": h}}
+                      for p, x, y, w, h in rects],
+            "splits": [{"id": "a", "direction": "right", "ratio": 0.6,
+                        "rect": {"x": 0, "y": 0, "width": 100, "height": 50}},
+                       {"id": "b", "direction": "right", "ratio": 0.5,
+                        "rect": {"x": 0, "y": 0, "width": 60, "height": 50}}]}]
+        version, value = self.core.docs[DOC]  # two of three mirrors into the user's own tab
+        code = value["spaces"][0]["tabs"][0]
+        moved = code["root"]["children"][:2]
+        code["root"]["children"] = code["root"]["children"][2:]
+        moved[0]["size"], moved[1]["size"] = {"weight": 0.5}, {"weight": 1.5}
+        value["spaces"][0]["tabs"].append({"id": "tbU", "name": "mine", "root": {
+            "type": "row", "id": "tbU", "children": moved}})
+        self.core.docs[DOC] = (version + 1, value)
+        self.handle(TuiPresence(False), AppPresence(True), TuiPresence(True))
+        self.assertEqual(self.herdr.resizes, [])
 
     def test_the_tui_opening_takes_each_tabs_proportions_from_its_own_app_tab(self):
         rects = {"w1:t1": [("w1:p1", 0, 0, 50, 50), ("w1:p2", 50, 0, 50, 50)],
@@ -246,7 +314,7 @@ class WhileTheAppRuns(Tabs):
 def legacy_space(session, *pane_terminals, extra=()):
     """A Space as v0.2.0 / 176baac wrote it: every mirror in one tab `main`."""
     tid = tab_id(session, "w1")
-    return {"id": __import__("herdr_bridge.spaces").spaces.space_id(session, "w1"),
+    return {"id": space_id(session, "w1"),
             "name": "Portfolio", "folder": "/work/a", "tabs": [{
                 "id": tid, "name": "main", "root": {"type": "row", "id": tid, "children": [
                     {"type": "block", "id": block_id(session, "w1", p), "content": {"terminal": t}}

@@ -243,10 +243,18 @@ class Bridge:
             self._core_lost()
 
     def _note_tabs(self, event) -> bool:
-        """Take herdr's tabs from `event`; True if they changed."""
+        """Take herdr's tabs from `event`; True if they changed. A tab herdr no longer lists that
+        a tracked pane is still placed in (herdr may announce the tab's end before the pane's)
+        keeps its name and place until that pane is gone or placed elsewhere."""
         tabs = {}
         for tab in sorted(event.tabs, key=lambda t: t.number):
             tabs.setdefault(tab.workspace_id, []).append((tab.tab_id, tab.label))
+        in_use = {self.places[p].tab_id for p in self.tracked if p in self.places}
+        for ws, old in self.tabs.items():
+            listed = {t for t, _ in tabs.get(ws, [])}
+            for i, (tid, label) in enumerate(old):
+                if tid in in_use and tid not in listed:
+                    tabs.setdefault(ws, []).insert(i, (tid, label))
         changed, self.tabs = tabs != self.tabs, tabs
         return changed
 
@@ -327,12 +335,13 @@ class Bridge:
                 continue
             key = mine[0].workspace_id or mine[0].workspace_label
             space = spaces.get(space_id(self.herdr.session, key)) or {}
-            # its app tab: the one holding most of its mirrors (also if the user moved some)
+            app_tab = self.spaces.app_tab(key, layout.get("tab_id"))
+            tab = next((t for t in space.get("tabs", []) if isinstance(t, dict)
+                        and t.get("id") == app_tab), None)
+            if tab is None:
+                continue
             ids = {block_id(self.herdr.session, key, t.pane_id): t.pane_id for t in mine}
-            by_block = max((app_boxes(t.get("root")) for t in space.get("tabs", [])
-                            if isinstance(t, dict)),
-                           key=lambda boxes: len(ids.keys() & boxes.keys()), default={})
-            boxes = {ids[bid]: box for bid, box in by_block.items() if bid in ids}
+            boxes = {ids[bid]: box for bid, box in app_boxes(tab.get("root")).items() if bid in ids}
             for pane_id, direction, amount in plan(layout, boxes):
                 try:
                     self.herdr.resize_pane(pane_id, direction, amount)

@@ -150,12 +150,13 @@ def _root(session: str, ws: DesiredSpace, root_id: str, pane_ids) -> dict:
     return {"type": "row", "id": root_id, "children": children}
 
 
-def app_tab_id(session: str, ws: DesiredSpace, herdr_tab: Optional[str], first=None) -> str:
-    """The app tab id of `herdr_tab` (None: the tab of panes whose tab isn't known). `first` is
-    the herdr tab that keeps the workspace's first app tab id."""
-    if herdr_tab is None or herdr_tab == first:
-        return tab_id(session, ws.key)
-    return tab_id(session, ws.key, herdr_tab)
+def app_tab_id(session: str, workspace_key: str, herdr_tab: Optional[str],
+               first_tab: Optional[str] = None) -> str:
+    """The app tab id of `herdr_tab` (None: the tab of panes whose tab isn't known). `first_tab`
+    is the herdr tab that keeps the workspace's first app tab id."""
+    if herdr_tab is None or herdr_tab == first_tab:
+        return tab_id(session, workspace_key)
+    return tab_id(session, workspace_key, herdr_tab)
 
 
 def desired_spaces(session: str, workspaces, first=None) -> dict:
@@ -169,7 +170,7 @@ def desired_spaces(session: str, workspaces, first=None) -> dict:
             continue
         app_tabs = []
         for herdr_tab, name, pane_ids in tab_groups(ws):
-            tid = app_tab_id(session, ws, herdr_tab, first.get(ws.key))
+            tid = app_tab_id(session, ws.key, herdr_tab, first.get(ws.key))
             app_tabs.append({"id": tid, "name": name,
                              "root": _root(session, ws, tid, pane_ids)})
         out[space_id(session, ws.key)] = {
@@ -389,6 +390,36 @@ def merge_spaces(value, desired: dict, owned: set, prune: bool = True, keep: boo
     return result
 
 
+def _users_tab(tab, wanted: dict, ours):
+    """The user's own tab with the bridge's blocks in it pointed at their `wanted` content and
+    those of mirrors that are gone (in `ours`, not wanted) removed; nothing else changes. A tab
+    left empty stays, as an empty row."""
+    root = tab.get("root") if isinstance(tab, dict) else None
+    if not isinstance(root, dict):
+        return tab
+    leaves = _leaves(root)
+    if any(bid in ours and bid not in wanted for bid in leaves):
+        left = _prune_tree(root, wanted, ours)
+        if left is None or not _leaves(left):
+            return dict(tab, root={"type": "row", "id": root.get("id"), "children": []})
+        return dict(tab, root=_as_root(left, root))
+
+    def repoint(n):
+        if not isinstance(n, dict):
+            return n
+        if n.get("type") == "block":
+            bid = n.get("id")
+            if bid in wanted and n.get("content") != wanted[bid]["content"]:
+                return dict(n, content=wanted[bid]["content"])
+            return n
+        if not n.get("children"):
+            return n
+        children = [repoint(c) for c in n["children"]]
+        return n if children == n["children"] else dict(n, children=children)
+    new = repoint(root)
+    return tab if new is root else dict(tab, root=new)
+
+
 def _claim_all(tabs: list, wanted: dict) -> list:
     """`tabs` with blocks the app made for one of the bridge's mirrors under the bridge's block
     id (see _claim), wherever in the Space they are."""
@@ -422,14 +453,14 @@ def _update(existing: dict, wanted: dict, keep: bool = False, blocks=None,
     bridge = set(tabs) | {t["id"] for t in wanted["tabs"]}
     old_tabs = _claim_all(list(existing.get("tabs", [])), every)
     by_id = {t.get("id"): t for t in old_tabs if isinstance(t, dict)}
-    theirs = {bid for tid, t in by_id.items() if tid not in bridge
-              for bid in _leaves(t.get("root")) if bid in every}
+    in_users_tabs = {bid for tid, t in by_id.items() if tid not in bridge
+                     for bid in _leaves(t.get("root")) if bid in every}
     placed, out = set(), []
     for mine in wanted["tabs"]:
         root = mine["root"]
-        if theirs & set(_leaves(root)):
-            left = _prune_tree(root, {b: every[b] for b in _leaves(root) if b not in theirs},
-                               theirs)
+        if in_users_tabs & set(_leaves(root)):
+            left = _prune_tree(root, {b: every[b] for b in _leaves(root)
+                                      if b not in in_users_tabs}, in_users_tabs)
             if left is None:
                 continue  # every mirror of it is in the user's own tabs
             root = _as_root(left, root)
@@ -451,7 +482,7 @@ def _update(existing: dict, wanted: dict, keep: bool = False, blocks=None,
         if tid in bridge:  # its herdr tab closed, or it lost its last mirror
             left = _pruned_tab(tab, {}, blocks)
         else:  # the user's own tab: only the bridge's blocks in it are kept up to date
-            left = _pruned_tab(tab, every, set() if blocks is None else blocks)
+            left = _users_tab(tab, every, set() if blocks is None else blocks)
         if left is not None:
             out.append(left)
     updated["tabs"] = out
@@ -472,6 +503,13 @@ def _block_sizes(value) -> dict:
                     sizes[block["content"]["terminal"]] = (
                         sp.get("id"), round(x1 - x0, 5), round(y1 - y0, 5))
     return sizes
+
+
+def _tab_ids(value, space_ids) -> set:
+    """The ids of the tabs of the Spaces `space_ids` in a document value."""
+    spaces = value.get("spaces") if isinstance(value, dict) else None
+    return {t.get("id") for sp in spaces or [] if isinstance(sp, dict)
+            and sp.get("id") in space_ids for t in sp.get("tabs") or [] if isinstance(t, dict)}
 
 
 class SpaceSync:
@@ -516,6 +554,11 @@ class SpaceSync:
         Space's first, which `sync` always counts)."""
         tabs = self._state().get("tabs")
         return set(tabs) if isinstance(tabs, list) else set()
+
+    def app_tab(self, workspace_key: str, herdr_tab: str) -> str:
+        """The app tab id of a herdr tab of the workspace."""
+        return app_tab_id(self.session, workspace_key, herdr_tab,
+                          self.first_tabs().get(workspace_key))
 
     def first_tabs(self) -> dict:
         """Workspace key -> the herdr tab that keeps the workspace's first app tab id."""
@@ -602,6 +645,8 @@ class SpaceSync:
                 ours = owned | set(desired)
                 new = merge_spaces(value, desired, ours, prune, keep,
                                    self._removable(value, ours, wanted, made, prune), bridge_tabs)
+                # bridge tabs kept for the user's blocks stay the bridge's
+                kept = tabs_now | (bridge_tabs & _tab_ids(new, ours))
                 if new != (value if value is not None else {}):
                     self.core.doc_set(DOC, new, version)
                     before = _block_sizes(value)
@@ -621,11 +666,12 @@ class SpaceSync:
             except Exception:
                 log.exception("spaces: could not update %s", DOC)
                 return False
+            # `first` is never forgotten: a Space whose mirrors all went (or a clean stop) must
+            # not hand the first app tab id to another herdr tab when mirrors come back.
             if prune:
-                self._store(set(desired), set(wanted), tabs_now,
-                            {k: v for k, v in first.items() if space_id(self.session, k) in desired})
+                self._store(set(desired), set(wanted), kept, first)
             else:
-                self._store(owned | set(desired), known, made_tabs | tabs_now, first)
+                self._store(owned | set(desired), known, made_tabs | kept, first)
             return True
         log.error("spaces: gave up updating %s after %d version conflicts", DOC, MAX_TRIES)
         return False

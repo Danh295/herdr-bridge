@@ -49,7 +49,7 @@ release checklist), the original brief in `.scratch/original-brief.md`.
 - Live tests (throwaway `test-*` workspaces only): `HERDR_BRIDGE_LIVE_TESTS=1 python3 -m unittest
   discover -s tests -t .`. Known flaky: `test_inner_size_in_a_split_tab_matches_what_the_agent_sees`
   (herdr doesn't always resize an unviewed workspace's pty).
-- End-to-end (shell panes): `python3 -m tests.live.e2e_panes run | server-restart | cleanup`. It
+- End-to-end (shell panes): `python3 -m tests.live.e2e_panes run | server-restart | tabs | cleanup`. It
   starts a throwaway herdr session `test-ep-*` with its own herdr-core; a `python3` shim on that
   server's PATH points the installed plugin's startup hook at this checkout.
 - v1 end-to-end + phone checklist: `python3 -m tests.live.e2e_v1 run | phone | cleanup` (SIGKILLs
