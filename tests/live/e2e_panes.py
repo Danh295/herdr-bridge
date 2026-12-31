@@ -4,6 +4,8 @@ usage:
   python3 -m tests.live.e2e_panes run             shells in Spaces, sizes, shell -> agent,
                                                   hidden shell returns, bridge restart
   python3 -m tests.live.e2e_panes server-restart  stop and restart the session's herdr server
+  python3 -m tests.live.e2e_panes tabs            herdr tabs as app tabs: create, rename, move a
+                                                  pane, bridge restart, close the first tab
   python3 -m tests.live.e2e_panes phone           leave a session running for the phone check
   python3 -m tests.live.e2e_panes cleanup         remove every test-ep-* session (phone's too)
 
@@ -399,6 +401,90 @@ def cmd_run():
     return 0 if r.ok else 1
 
 
+# ---- tabs -----------------------------------------------------------------------------------
+
+def app_tabs(s):
+    """(name, id, sorted terminals) per tab of the session's one Space, in order."""
+    spaces = s.spaces()
+    if len(spaces) != 1:
+        return None
+    out = []
+    for tab in spaces[0].get("tabs", []):
+        found = []
+
+        def walk(node):
+            if isinstance(node, dict):
+                t = (node.get("content") or {}).get("terminal")
+                if t:
+                    found.append(t)
+                for child in node.get("children", []):
+                    walk(child)
+        walk(tab.get("root"))
+        out.append((tab.get("name"), tab.get("id"), sorted(found)))
+    return out
+
+
+def addresses(s, *panes):
+    return sorted((s.mirror(p) or {}).get("address", "?") for p in panes)
+
+
+def check_tabs(r, s, what, want, timeout=10):
+    """Wait until the Space's tabs are `want` ((name, panes) pairs); returns the tabs."""
+    def now():
+        got = app_tabs(s)
+        expected = [(name, addresses(s, *panes)) for name, panes in want]
+        return got if got and [(n, t) for n, _, t in got] == expected else None
+    got, t = wait_for(now, timeout, 0.3)
+    r.check(what, "app tabs " + ", ".join(f"{n}: {len(p)} mirror(s)" for n, p in want),
+            bool(got), f"after {t}s: {app_tabs(s)}")
+    return got or app_tabs(s) or []
+
+
+def cmd_tabs():
+    r, s = Report(), Session()
+    print(f"session {s.name} (herdr-core HC_SESSION={s.name}), scratch {s.dir}")
+    try:
+        s.start_server()
+        ws, root = s.workspace()
+        first_tab = s.pane(root)["tab_id"]
+        s.herdr("tab", "rename", first_tab, "code")
+        split = s.split(root)
+        made = s.herdr("tab", "create", "--workspace", ws, "--label", "logs", "--no-focus")
+        logs, logs_root = made["tab"]["tab_id"], made["root_pane"]["pane_id"]
+        tabs = check_tabs(r, s, "create", [("code", [root, split]), ("logs", [logs_root])], 15)
+        ids = {n: i for n, i, _ in tabs}
+
+        s.herdr("tab", "rename", logs, "errors")
+        tabs = check_tabs(r, s, "rename", [("code", [root, split]), ("errors", [logs_root])])
+        r.check("rename", "the renamed tab kept its id",
+                {n: i for n, i, _ in tabs}.get("errors") == ids.get("logs"), str(tabs))
+
+        before = s.mirror(split)["address"]
+        s.herdr("pane", "move", split, "--tab", logs, "--split", "right",  # pane id first
+                "--target-pane", logs_root, "--no-focus")
+        check_tabs(r, s, "move", [("code", [root]), ("errors", [logs_root, split])])
+        r.check("move", "the moved pane kept its mirror", s.mirror(split)["address"] == before,
+                f"{before} -> {s.mirror(split)['address']}")
+
+        check_bridge_restart(r, s, [root, split, logs_root])
+        tabs = check_tabs(r, s, "restart", [("code", [root]), ("errors", [logs_root, split])])
+        r.check("restart", "every tab kept its id after the restart",
+                {i for _, i, _ in tabs} == set(ids.values()), f"{ids} vs {tabs}")
+
+        s.herdr("tab", "close", first_tab)
+        tabs = check_tabs(r, s, "close", [("errors", [logs_root, split])])
+        r.check("close", "closing the first tab changed no other tab's id",
+                [i for _, i, _ in tabs] == [ids.get("logs")], str(tabs))
+        r.check("close", "no block left for a closed pane",
+                sorted(s.space_terminals()) == addresses(s, logs_root, split),
+                str(s.space_terminals()))
+    except Exception as e:
+        r.check("-", "the run reached its end", False, repr(e))
+    finally:
+        finish(r, s, "tabs")
+    return 0 if r.ok else 1
+
+
 # ---- server-restart -------------------------------------------------------------------------
 
 def cmd_server_restart():
@@ -528,10 +614,10 @@ def cmd_cleanup():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="e2e_panes")
-    ap.add_argument("cmd", choices=["run", "server-restart", "phone", "cleanup"])
+    ap.add_argument("cmd", choices=["run", "server-restart", "tabs", "phone", "cleanup"])
     a = ap.parse_args(argv)
-    return {"run": cmd_run, "server-restart": cmd_server_restart, "phone": cmd_phone,
-            "cleanup": cmd_cleanup}[a.cmd]()
+    return {"run": cmd_run, "server-restart": cmd_server_restart, "tabs": cmd_tabs,
+            "phone": cmd_phone, "cleanup": cmd_cleanup}[a.cmd]()
 
 
 if __name__ == "__main__":
