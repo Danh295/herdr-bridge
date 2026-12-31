@@ -30,7 +30,11 @@ Unofficial community plugin, not affiliated with the herdr project.
   the TUI's arrangement; opening the TUI while the app runs gives its splits the app's proportions
   (only proportions: a split the app arranges along the other axis is left alone).
 - One app Space per herdr workspace (also one with only shell panes), named after the workspace,
-  holding that workspace's mirrors arranged as in the TUI. Spaces you made yourself are never changed.
+  with one tab per herdr tab, named and ordered as in herdr, each holding that tab's mirrors
+  arranged as in the TUI. Spaces you made yourself are never changed; nor are tabs you add to a
+  bridge Space, or blocks you add to its tabs. A mirror you drag into a tab of your own stays
+  there (and only there) until its pane closes; dragged into another herdr tab's tab, it goes
+  back to its own.
 - In the app, **Close terminal** on a mirror only dismisses it: the real agent keeps running, and the
   mirror comes back the next time that agent is blocked or done, or when another agent starts in
   the pane (a shell's, when an agent starts in it, or when the bridge restarts). **Stop** sends the agent's stop key (Esc or Ctrl+C), which reaches the real agent and
@@ -63,6 +67,12 @@ shell's mirror stays out of the Inbox until an agent starts in it. Mirrors now a
 terminal attach`, so the first start of 0.3.0 replaces every mirror once: phone or desktop views
 open on a mirror close then, and reopen from the Space.
 
+A workspace with several herdr tabs now shows as several tabs in its Space; before, all its panes
+stood side by side in one tab `main`. The first tab keeps that tab's place (and the blocks you
+added there). Going back to 0.2.0 after this: a workspace with one herdr tab is fine, but in one
+with several, every mirror goes into the first tab again and the other tabs keep their copies,
+so close those tabs in the app.
+
 ## Update and uninstall
 
 ```sh
@@ -82,7 +92,8 @@ Everything lives in the plugin state dir, `~/.local/state/herdr/plugins/herdr-br
 - `<session>.lock`: held by the running bridge (one per session), with its pid inside
 - `<session>.stopping`: written by a bridge as it stops, so a new bridge waits for it instead of
   giving up
-- `spaces-<session>.json`: the Space ids the bridge owns
+- `spaces-<session>.json`: the Space, tab and block ids the bridge made, and which herdr tab
+  keeps each Space's first tab id
 - `mirrors/`: one small control socket per mirror
 
 ## Known limits

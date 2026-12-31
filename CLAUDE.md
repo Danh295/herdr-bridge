@@ -29,8 +29,9 @@ release checklist), the original brief in `.scratch/original-brief.md`.
 - While Herdr.app runs, bridge Spaces keep the app's arrangement; a TUI opened then takes the
   app's split ratios (`arrange.py`); on app quit the TUI's arrangement is written back.
 - Bridge logic talks to the world only through a herdr port and a core port.
-- One app **Space** per herdr workspace, kept in the hc doc `herdr-app` by read-modify-write; the
-  bridge only changes Spaces it owns.
+- One app **Space** per herdr workspace, with an **app tab** per herdr tab (its id follows its herdr
+  tab), kept in the hc doc `herdr-app` by read-modify-write; the bridge only changes Spaces it
+  owns, and in them never the user's own tabs or blocks.
 
 ## Code map
 - `herdr-plugin.toml`: plugin manifest; its `[[startup]]` hook runs `python3 -m herdr_bridge.launch`,

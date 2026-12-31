@@ -65,9 +65,13 @@ A starting bridge taking ownership of mirrors left by an earlier bridge for pane
 _Avoid_: reattach, recovery
 
 **Space**:
-An app-side group of terminals; the bridge keeps one per herdr workspace, holding that workspace's mirrors arranged as in the TUI.
+An app-side group of terminals; the bridge keeps one per herdr workspace, with an app tab per herdr tab, holding that workspace's mirrors arranged as in the TUI.
 _Avoid_: workspace (on the app side), folder
 
+**App tab**:
+A tab inside a Space; a bridge Space has one per herdr tab that has a mirror, named and ordered as in herdr. Its id follows its herdr tab for that tab's whole life.
+_Avoid_: page, herdr tab (that is the TUI's)
+
 **Block**:
-One terminal slot inside a Space's tab; a bridge Space has one block per mirror.
+One terminal slot inside an app tab; a bridge Space has one block per mirror, in its herdr tab's app tab.
 _Avoid_: tile, cell
