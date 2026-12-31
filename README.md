@@ -34,7 +34,7 @@ Unofficial community plugin, not affiliated with the herdr project.
 - In the app, **Close terminal** on a mirror only dismisses it: the real agent keeps running, and the
   mirror comes back the next time that agent is blocked or done, or when another agent starts in
   the pane (a shell's, when an agent starts in it, or when the bridge restarts). **Stop** sends the agent's stop key (Esc or Ctrl+C), which reaches the real agent and
-  interrupts it. (What Stop does on a shell's mirror is not checked yet.)
+  interrupts it. On a shell's mirror it sends Ctrl+C.
 - If herdr-core restarts (an update or a crash), the bridge carries on by itself: it keeps its
   mirrors and picks them up again within a few seconds.
 
@@ -84,6 +84,12 @@ Everything lives in the plugin state dir, `~/.local/state/herdr/plugins/herdr-br
   giving up
 - `spaces-<session>.json`: the Space ids the bridge owns
 - `mirrors/`: one small control socket per mirror
+
+## Known limits
+
+- macOS: if you log out and back in while a herdr server keeps running, its bridge can no longer tell
+  which app is in front, and panes take their size from whatever has them open. Restarting that herdr
+  server from a terminal opened after the login fixes it (this closes its panes).
 
 ## Development
 

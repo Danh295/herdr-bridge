@@ -6,8 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A bridge that makes agents running in the herdr TUI visible and drivable from the official Herdr
 mobile/desktop apps, which only talk to herdr-core (`hc`). Status: v0.2.0 released and installed
 from GitHub (`herdr plugin install`), a bridge running in each session; v0.3.0 (shell panes,
-survives a herdr-core restart) is on branch `feat/terminal-panes`, waiting for the user's phone
-check. Read `GLOSSARY.md` (vocabulary), `docs/adr/` (decisions), `docs/FINDINGS.md` (spike results,
+survives a herdr-core restart) is on branch `feat/terminal-panes`, phone-checked, not
+released yet. Read `GLOSSARY.md` (vocabulary), `docs/adr/` (decisions), `docs/FINDINGS.md` (spike results,
 design decisions, per-ticket findings) before working. Local, untracked notes (not in the public
 repo): the current work's brief and tickets in `.scratch/terminal-panes/` (ticket 07 holds the
 release checklist), the original brief in `.scratch/original-brief.md`.
@@ -60,8 +60,9 @@ release checklist), the original brief in `.scratch/original-brief.md`.
   restart starts its own session: `herdr --session test-<id> server`.
 - Live tests can use a throwaway herdr-core: set `HC_SESSION=test-<id>` (stop it with
   `HC_SESSION=test-<id> hc server stop`).
-- `lsappinfo front` can return nothing (2026-12-30, from every shell tried, herdr panes too, while
-  the user was active); bridges then have no laptop focus. Say which focus a size test ran with.
+- `lsappinfo` answers for the macOS login session its caller belongs to. A herdr server that outlives
+  a logout stays in the old session, with every shell and bridge under it: `lsappinfo front` is NULL
+  there for good, so there is no laptop focus. Say which focus a size test ran with.
 
 ## Hard-won facts (CONFIRMED in docs/resize-spike-results.md)
 - hc terminals without an OSC 7501 status are not in the phone's Inbox; one that a Space block points at is still listed in that Space (phone-checked 2026-12-14).
