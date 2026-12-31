@@ -4,10 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 A bridge that makes agents running in the herdr TUI visible and drivable from the official Herdr
-mobile/desktop apps, which only talk to herdr-core (`hc`). Status: v0.2.0 released and installed
-from GitHub (`herdr plugin install`), a bridge running in each session; v0.3.0 (shell panes,
-survives a herdr-core restart) is on branch `feat/terminal-panes`, phone-checked, not
-released yet. Read `GLOSSARY.md` (vocabulary), `docs/adr/` (decisions), `docs/FINDINGS.md` (spike results,
+mobile/desktop apps, which only talk to herdr-core (`hc`). Status: v0.3.0 (shell panes,
+herdr tabs as app tabs, survives a herdr-core restart) released and installed from GitHub
+(`herdr plugin install`), a bridge running in each session. Read `GLOSSARY.md` (vocabulary), `docs/adr/` (decisions), `docs/FINDINGS.md` (spike results,
 design decisions, per-ticket findings) before working. Local, untracked notes (not in the public
 repo): the current work's brief and tickets in `.scratch/terminal-panes/` (ticket 07 holds the
 release checklist), the original brief in `.scratch/original-brief.md`.
