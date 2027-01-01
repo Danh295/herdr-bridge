@@ -44,7 +44,8 @@ release checklist), the original brief in `.scratch/original-brief.md`.
   else `~/.local/state/herdr-bridge`.
 
 ## Running and testing
-- Unit tests (fakes, no herdr needed): `python3 -m unittest discover -s tests -t .`
+- Unit tests (fakes, no herdr needed): `python3 -m unittest discover -s tests -t .`; GitHub runs
+  them on every push, on macOS and Linux (`.github/workflows/tests.yml`).
 - Live tests (throwaway `test-*` workspaces only): `HERDR_BRIDGE_LIVE_TESTS=1 python3 -m unittest
   discover -s tests -t .`. Known flaky: `test_inner_size_in_a_split_tab_matches_what_the_agent_sees`
   (herdr doesn't always resize an unviewed workspace's pty).
