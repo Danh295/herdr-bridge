@@ -112,6 +112,7 @@ python3 -m unittest discover -s tests -t .                            # unit tes
 HERDR_BRIDGE_LIVE_TESTS=1 python3 -m unittest discover -s tests -t .  # plus live tests
 python3 -m tests.live.e2e_panes run                                  # end-to-end, shell panes
 python3 -m tests.live.e2e_panes server-restart                       # herdr server stop + start
+python3 -m tests.live.compare                                        # do your apps match herdr? (read-only)
 ```
 
 `e2e_panes` starts its own throwaway herdr session and herdr-core, so it never touches your real

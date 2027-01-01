@@ -556,14 +556,16 @@ def finish(r, s, kind):
 
 
 PHONE_STEPS = """
-v0.3.0 is running in the throwaway herdr session {name}, on your real herdr-core, so the phone
+This checkout is running in the throwaway herdr session {name}, on your real herdr-core, so the phone
 sees it. Your real bridges and sessions are untouched.
 
 On the Mac, open its TUI in a terminal window:   herdr --session {name}
-It has one workspace, "test-phone", with three plain shell panes.
+It has one workspace, "test-phone", with tabs "code" (three plain shell panes), "logs" and "notes"
+(one each).
 
 On the phone (Herdr app):
- 1. Open the Space "test-phone ({name})": it shows the same three panes, arranged as in the TUI.
+ 1. Open the Space "test-phone ({name})": it shows the same three tabs, in order, each with the
+    same panes, arranged as in the TUI. Rename, add and close a tab in the TUI: the phone follows.
  2. Open one shell, type `echo hi` + Enter: the output appears, also in the TUI pane.
  3. The Inbox has no entry for these shells.
  4. In that shell type `claude` + Enter (any agent herdr detects): the open view stays open, and
@@ -594,6 +596,11 @@ def cmd_phone():
     root = ws["root_pane"]["pane_id"]
     panes = [root, s.split(root, "right")]
     panes.append(s.split(panes[1], "down"))
+    s.herdr("tab", "rename", ws["tab"]["tab_id"], "code")
+    for label in ("logs", "notes"):
+        made = s.herdr("tab", "create", "--workspace", ws["workspace"]["workspace_id"],
+                       "--label", label, "--no-focus")
+        panes.append(made["root_pane"]["pane_id"])
     ok, t = wait_for(lambda: all(s.mirror(p) for p in panes), 15)
     if not ok:
         print(f"not every pane got a mirror after {t}s: see the log; cleanup when done")

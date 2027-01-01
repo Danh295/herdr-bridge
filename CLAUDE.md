@@ -52,6 +52,9 @@ release checklist), the original brief in `.scratch/original-brief.md`.
 - End-to-end (shell panes): `python3 -m tests.live.e2e_panes run | server-restart | tabs | cleanup`. It
   starts a throwaway herdr session `test-ep-*` with its own herdr-core; a `python3` shim on that
   server's PATH points the installed plugin's startup hook at this checkout.
+- Does the app match herdr? `python3 -m tests.live.compare` (read-only, on the real sessions): every
+  workspace's tabs and panes, and whether each bridge runs. Run it before a release, after an
+  upgrade, and first when something looks wrong in the app.
 - v1 end-to-end + phone checklist: `python3 -m tests.live.e2e_v1 run | phone | cleanup` (SIGKILLs
   and relaunches one real bridge: ask first).
 - Never run the bridge by hand without `--workspace <test workspace>` unless the user says so: the
